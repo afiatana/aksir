@@ -79,7 +79,7 @@ def _blocks(line: str) -> tuple[str, dict[str, str]]:
     def grab(m: re.Match) -> str:
         blocks[m.group(1)] = m.group(2)
         return " "
-    head = re.sub(r"\b(budget|cap|fields)\s*\{([^}]*)\}", grab, line)
+    head = re.sub(r"\b(budget|cap|fields|limit|safety)\s*\{([^}]*)\}", grab, line)
     return " ".join(head.split()), blocks
 
 
@@ -147,6 +147,35 @@ def parse(source: str) -> Graph:
             graph.add(Node(f"ui.{m.group(1)}", "ui", m.group(1), {
                 "path": m.group(2), "entity": m.group(3),
                 "form_api": m.group(4), "fields": ui_fields,
+                "cap": caps, "budget": budget}), lineno)
+        elif kind in ("sensor", "actuator"):
+            m = re.match(r"(sensor|actuator)\s+(\w+)\s+(\w+)\s+(\w+)$", head)
+            if not m:
+                raise ParseError(lineno, f"malformed {kind}: {line}")
+            limit = {}
+            for item in blocks.get("limit", "").split(","):
+                lm = re.match(r"\s*(\w+)\s*:\s*(-?[\d.]+)\.\.(-?[\d.]+)\s*$", item)
+                if lm:
+                    limit[lm.group(1)] = {"min": float(lm.group(2)),
+                                          "max": float(lm.group(3))}
+            graph.add(Node(f"{kind}.{m.group(2)}", kind, m.group(2), {
+                "signal": m.group(3), "type": m.group(4), "limit": limit,
+                "cap": caps, "budget": budget}), lineno)
+        elif kind == "control-loop":
+            m = re.match(
+                r"control-loop\s+(\w+)\s+([\d.]+)hz\s+reads\s+(\w+)"
+                r"\s+writes\s+(\w+)$", head)
+            if not m:
+                raise ParseError(lineno, f"malformed control-loop: {line}")
+            safety = {}
+            for item in blocks.get("safety", "").split(","):
+                sm = re.match(r"\s*(\w+)\s*:\s*(-?[\d.]+)\s*$", item)
+                if sm:
+                    safety[sm.group(1)] = float(sm.group(2))
+            graph.add(Node(f"control-loop.{m.group(1)}", "control-loop",
+                           m.group(1), {
+                "hz": float(m.group(2)), "reads": m.group(3),
+                "writes": m.group(4), "safety": safety,
                 "cap": caps, "budget": budget}), lineno)
         else:
             raise ParseError(lineno, f"unknown node kind: {line}")

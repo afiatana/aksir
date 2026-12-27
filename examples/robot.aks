@@ -1,0 +1,5 @@
+aksir 1
+app rover budget { ram: 32mb, cpu: 50ms/req } cap { device.read, device.actuate }
+sensor lidar range_m float cap { device.read } budget { cpu: 2ms/req }
+actuator motor speed float cap { device.actuate } limit { speed: -1..1 }
+control-loop drive 20hz reads lidar writes motor safety { stop_distance_m: 0.5, max_speed: 0.8 } budget { cpu: 5ms/req }

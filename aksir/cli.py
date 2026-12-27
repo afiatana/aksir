@@ -13,6 +13,7 @@ from .codegen_rust import build_rust
 from .codegen_wasm import build_wasm
 from .parser import ParseError, parse
 from .patch import PatchError, apply_patch, serialize
+from .simulate import simulate
 
 
 def _load(path: str):
@@ -23,7 +24,7 @@ def _load(path: str):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "budget", "build", "patch"):
+    for name in ("check", "budget", "build", "patch", "simulate"):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("--json", action="store_true")
@@ -59,6 +60,20 @@ def main(argv: list[str] | None = None) -> int:
                           "provenance": patch["provenance"]}, indent=2)
               if args.json else f"patched -> {args.out} ({new.hash[:19]}...)")
         return 0
+
+    if args.cmd == "simulate":
+        diags = check(graph)
+        if diags:
+            print(json.dumps({"ok": False, "diagnostics": diags}, indent=2)
+                  if args.json else "simulation refused: checker "
+                  "diagnostics must be fixed first")
+            return 1
+        result = simulate(graph)
+        print(json.dumps(result, indent=2) if args.json else
+              f"{result['loop']}: ok={result['ok']} "
+              f"violations={result['violations']} "
+              f"stopped_at={result['stopped_at']}")
+        return 0 if result["ok"] else 1
 
     if args.cmd == "budget":
         report = budget_report(graph)

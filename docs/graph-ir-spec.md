@@ -212,3 +212,25 @@ secret/pii fields excluded from all three. Example:
 `examples/shop-payments.aks`. Not yet generated: server-side invocation
 of the port from the using api handler - the port is currently a checked
 contract plus client/tool surface.
+
+## Edge / robotics profile (Phase 4, implemented 27 December 2026)
+
+```aks
+sensor lidar range_m float cap { device.read } budget { cpu: 2ms/req }
+actuator motor speed float cap { device.actuate } limit { speed: -1..1 }
+control-loop drive 20hz reads lidar writes motor safety { stop_distance_m: 0.5, max_speed: 0.8 } budget { cpu: 5ms/req }
+```
+
+Checker rules: sensors require `device.read`, actuators require
+`device.actuate` and a `limit` envelope for their signal (AKS-SAFE-001,
+unbounded actuation is rejected); a control loop writing an actuator
+requires a `safety` envelope with `stop_distance_m` and `max_speed`
+(AKS-SAFE-002), `max_speed` must fit inside the actuator limit
+(AKS-SAFE-003), and loop+sensor cpu must fit the loop period
+(AKS-BUDGET-002). `aksir simulate` runs a deterministic digital twin:
+an obstacle approaches, the loop commands `max_speed` outside the
+envelope and must command 0 inside it; violations are reported, and
+simulation is refused while checker diagnostics exist. Example:
+`examples/robot.aks`. This is envelope simulation, not a safety
+certification; production robotics claims still require external audit,
+hardware-in-the-loop testing, and a ROS 2 adapter (not yet built).

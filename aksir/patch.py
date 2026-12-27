@@ -33,7 +33,8 @@ def _budget_text(budget: dict) -> str:
 
 def serialize(graph: Graph) -> str:
     lines = ["aksir 1"]
-    order = {"app": 0, "entity": 1, "port": 2, "api": 3, "ui": 4}
+    order = {"app": 0, "entity": 1, "sensor": 2, "actuator": 3,
+             "control-loop": 4, "port": 5, "api": 6, "ui": 7}
     for node in sorted(graph.nodes.values(),
                        key=lambda n: (order.get(n.kind, 9), n.id)):
         p = node.props
@@ -77,6 +78,28 @@ def serialize(graph: Graph) -> str:
                 line += " fields { " + ", ".join(p["fields"]) + " }"
             if p.get("form_api"):
                 line += f" form {p['form_api']}"
+            if p.get("cap"):
+                line += " cap { " + ", ".join(p["cap"]) + " }"
+            if p.get("budget"):
+                line += " " + _budget_text(p["budget"])
+        elif node.kind in ("sensor", "actuator"):
+            line = f"{node.kind} {node.name} {p['signal']} {p['type']}"
+            if p.get("cap"):
+                line += " cap { " + ", ".join(p["cap"]) + " }"
+            if p.get("limit"):
+                items = ", ".join(
+                    f"{k}: {v['min']:g}..{v['max']:g}"
+                    for k, v in p["limit"].items())
+                line += " limit { " + items + " }"
+            if p.get("budget"):
+                line += " " + _budget_text(p["budget"])
+        elif node.kind == "control-loop":
+            line = (f"control-loop {node.name} {p['hz']:g}hz "
+                    f"reads {p['reads']} writes {p['writes']}")
+            if p.get("safety"):
+                items = ", ".join(f"{k}: {v:g}"
+                                  for k, v in p["safety"].items())
+                line += " safety { " + items + " }"
             if p.get("cap"):
                 line += " cap { " + ", ".join(p["cap"]) + " }"
             if p.get("budget"):

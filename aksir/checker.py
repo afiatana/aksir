@@ -158,6 +158,70 @@ def check(graph: Graph) -> list[dict]:
                 f"using port {uses} requires net.egress on the api too",
                 "add net.egress to the api cap block"))
 
+    # --- edge / robotics safety envelopes ---------------------------------
+    sensors = {n.name: n for n in graph.by_kind("sensor")}
+    actuators = {n.name: n for n in graph.by_kind("actuator")}
+    for sensor in graph.by_kind("sensor"):
+        if "device.read" not in set(sensor.props.get("cap", [])):
+            diags.append(_diag(
+                "AKS-CAP-001", sensor,
+                "a sensor requires device.read",
+                "add device.read to the cap block"))
+    for actuator in graph.by_kind("actuator"):
+        if "device.actuate" not in set(actuator.props.get("cap", [])):
+            diags.append(_diag(
+                "AKS-CAP-001", actuator,
+                "an actuator requires device.actuate",
+                "add device.actuate to the cap block; actuation must be "
+                "explicit"))
+        if actuator.props["signal"] not in actuator.props.get("limit", {}):
+            diags.append(_diag(
+                "AKS-SAFE-001", actuator,
+                f"actuator {actuator.name} has no limit envelope for "
+                f"{actuator.props['signal']}",
+                "declare limit { signal: min..max }; unbounded actuation "
+                "is rejected"))
+    for loop in graph.by_kind("control-loop"):
+        if loop.props["reads"] not in sensors:
+            diags.append(_diag(
+                "AKS-REF-001", loop,
+                f"reads unknown sensor {loop.props['reads']}",
+                "declare the sensor or fix the reads clause"))
+        if loop.props["writes"] not in actuators:
+            diags.append(_diag(
+                "AKS-REF-001", loop,
+                f"writes unknown actuator {loop.props['writes']}",
+                "declare the actuator or fix the writes clause"))
+        safety = loop.props.get("safety", {})
+        if "stop_distance_m" not in safety or "max_speed" not in safety:
+            diags.append(_diag(
+                "AKS-SAFE-002", loop,
+                "a control loop writing an actuator requires a safety "
+                "envelope { stop_distance_m, max_speed }",
+                "declare the safety block; no envelope, no actuation"))
+        actuator = actuators.get(loop.props["writes"])
+        if actuator and "max_speed" in safety:
+            limit = actuator.props.get("limit", {}).get(
+                actuator.props["signal"])
+            if limit and safety["max_speed"] > limit["max"]:
+                diags.append(_diag(
+                    "AKS-SAFE-003", loop,
+                    f"safety max_speed {safety['max_speed']:g} exceeds "
+                    f"actuator limit {limit['max']:g}",
+                    "lower max_speed inside the actuator envelope"))
+        period_ms = 1000.0 / loop.props["hz"] if loop.props["hz"] else 0
+        loop_cpu = loop.props.get("budget", {}).get("cpu", {}).get("value")
+        sensor = sensors.get(loop.props["reads"])
+        sensor_cpu = (sensor.props.get("budget", {}).get("cpu", {})
+                      .get("value", 0) if sensor else 0)
+        if loop_cpu is not None and loop_cpu + sensor_cpu > period_ms:
+            diags.append(_diag(
+                "AKS-BUDGET-002", loop,
+                f"cpu {loop_cpu + sensor_cpu:g}ms exceeds the "
+                f"{loop.props['hz']:g}hz period {period_ms:g}ms",
+                "lower the loop rate or cut per-loop cost",
+                path=[loop.id] + ([sensor.id] if sensor else [])))
+
     # --- budgets ----------------------------------------------------------
     app_cpu = app_budget.get("cpu", {}).get("value")
     if app_cpu is not None:
