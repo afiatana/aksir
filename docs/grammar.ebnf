@@ -1,0 +1,175 @@
+(* Aksir .aks surface syntax, Graph IR spec v0.1.
+   EBNF (ISO/IEC 14977 style): = definition, , concatenation,
+   | alternation, [ ] optional, { } repetition, ( ) grouping,
+   " " terminal, (* *) comment.
+
+   This grammar describes aksir/parser.py as implemented. Where the
+   parser enforces more than context-free syntax (closed whitelists,
+   uniqueness, budget arithmetic), that is listed at the end under
+   "Beyond the grammar" - a file can match this grammar and still be
+   rejected, never the reverse for constructs shown here.
+
+   Line structure: the file is line-based. Blank lines and lines whose
+   first non-space character is # are ignored. Every other line is
+   exactly one node; a node never spans lines. Leading/trailing
+   whitespace on a line is ignored; tokens are separated by one or
+   more spaces/tabs. *)
+
+file            = header , { line } ;
+header          = "aksir 1" , newline ;   (* first non-blank,
+                                             non-comment line, exact *)
+line            = blank | comment | node ;
+comment         = "#" , { any-char } , newline ;
+node            = app | entity | api | ui | port
+                | sensor | actuator | control-loop ;
+
+(* Blocks: budget/cap/fields/limit/safety blocks are extracted from
+   anywhere on the line by the parser, in any order, at most once
+   each; the remaining "head" must then match the node rule. The
+   conventional order (head first, then blocks) is shown below and
+   is what agents should emit. Only the blocks listed per kind are
+   legal; any other "word { ... }" is an error. *)
+
+app             = "app" , name , [ budget-block ] , [ cap-block ] ;
+entity          = "entity" , name , "{" , field , { "," , field } , "}" ;
+field           = name , ":" , type , [ label ] ;
+label           = "public" | "internal" | "secret" | "pii" ;
+                (* default: internal *)
+
+api             = "api" , name , api-method , path ,
+                  [ "<-" , type-ref ] , [ "->" , type-ref ] ,
+                  [ "uses" , name ] ,
+                  [ cap-block ] , [ budget-block ] ;
+api-method      = "GET" | "POST" ;
+                (* PUT/PATCH/DELETE are parse errors, by design *)
+
+ui              = "ui" , name , path , "list" , name ,
+                  [ fields-block ] , [ "form" , name ] ,
+                  [ cap-block ] , [ budget-block ] ;
+                (* fields-block is extracted from anywhere on the
+                   line; "form" stays in the head *)
+
+port            = "port" , name , port-method , url ,
+                  [ "<-" , type-ref ] , [ "->" , type-ref ] ,
+                  [ cap-block ] , [ budget-block ] ;
+port-method     = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" ;
+
+sensor          = "sensor" , name , name , signal-type ,
+                  [ cap-block ] , [ limit-block ] , [ budget-block ] ;
+actuator        = "actuator" , name , name , signal-type ,
+                  [ cap-block ] , [ limit-block ] , [ budget-block ] ;
+                (* second name is the signal name; checker requires
+                   a limit envelope for it on actuators *)
+signal-type     = "float" | "int" | "bool" ;
+
+control-loop    = "control-loop" , name , number , "hz" ,
+                  "reads" , name , "writes" , name ,
+                  [ safety-block ] , [ cap-block ] , [ budget-block ] ;
+
+(* ---- blocks ---- *)
+
+budget-block    = "budget" , "{" , budget-item ,
+                  { "," , budget-item } , "}" ;
+budget-item     = budget-key , [ percentile ] , ":" ,
+                  [ "$" ] , number , unit ;
+budget-key      = "ram" | "vram" | "cpu" | "latency"
+                | "token" | "energy" ;
+percentile      = "p50" | "p90" | "p95" | "p99" ;
+                (* percentile only on latency; "$" only on token;
+                   unit must belong to the key - see table below *)
+
+cap-block       = "cap" , "{" , capability ,
+                  { "," , capability } , "}" ;
+capability      = "db.read" | "db.write" | "api.read" | "api.write"
+                | "net.egress" | "fs.read" | "fs.write"
+                | "device.read" | "device.actuate" ;
+
+fields-block    = "fields" , "{" , name , { "," , name } , "}" ;
+
+limit-block     = "limit" , "{" , limit-item ,
+                  { "," , limit-item } , "}" ;
+limit-item      = name , ":" , signed-number , ".." , signed-number ;
+
+safety-block    = "safety" , "{" , safety-item ,
+                  { "," , safety-item } , "}" ;
+safety-item     = ( "stop_distance_m" | "max_speed" ) , ":" ,
+                  signed-number ;
+
+(* ---- types ---- *)
+
+type            = base-type , [ "?" ] ;   (* "?" = optional *)
+base-type       = primitive
+                | "str(" , integer , ".." , integer , ")"
+                | "enum(" , name , { "|" , name } , ")"
+                | "[" , primitive , "]"  (* no nested lists *)
+                | entity-ref ;
+primitive       = "bool" | "int" | "float" | "decimal" | "money"
+                | "str" | "uuid" | "time" | "bytes" ;
+entity-ref      = uppercase-name ;
+                (* a name starting with an uppercase letter that is
+                   not a primitive is an entity reference *)
+type-ref        = name | "[" , name , "]" | name , "?" ;
+                (* api/port input/output; parser also tolerates
+                   unbalanced brackets here - agents must not *)
+
+(* ---- terminals ---- *)
+
+name            = letter-or-underscore , { letter | digit | "_" } ;
+uppercase-name  = uppercase , { letter | digit | "_" } ;
+path            = "/" , { path-char } ;
+path-char       = letter | digit | "/" | "." | "_" | "~" | "!"
+                | "$" | "&" | "(" | ")" | "*" | "+" | "," | "="
+                | ":" | "@" | "%" | "-" ;
+                (* no quotes, backticks, ${}, semicolons, backslash,
+                   whitespace, "//", or "." / ".." segments *)
+url             = ( "http://" | "https://" ) , host , [ url-path ] ;
+                (* host: letters, digits, ".", "-"; no embedded
+                   credentials; no quotes/backticks/${}/semicolons/
+                   whitespace anywhere in the URL *)
+number          = digit , { digit } , [ "." , digit , { digit } ] ;
+signed-number   = [ "-" ] , number ;
+integer         = digit , { digit } ;
+unit            = letter , { letter | "/" } ;
+                (* exact unit per budget key, table below *)
+
+(* Budget units (values normalized at parse time):
+     ram, vram : kb | mb | gb          -> canonical mb
+     cpu       : us/req | ms/req | s/req -> canonical ms/req
+     latency   : ms | s                -> canonical ms
+     token     : /req, written $X/req  -> canonical /req
+     energy    : mwh | wh             -> canonical mwh        *)
+
+(* ---- Beyond the grammar (parser + checker enforcement) ----
+
+   Parser (aksir/parser.py), all with line numbers, all errors
+   reported in one pass:
+   - exactly one app node; at least one app node
+   - node ids (kind.name) unique; entity fields unique; budget keys,
+     capabilities, blocks, limit/safety keys unique per node
+   - names are not reserved words of generated TS/Rust
+     (class, function, type, async, fn, match, constructor, ...)
+   - str(min..max) bounds not inverted; enum values unique;
+     limit ranges not inverted; safety values non-negative;
+     control-loop rate > 0hz
+   - entity table names (lowercased) unique: Product/product collide
+   - unknown node kinds, blocks, budget keys/units, capabilities,
+     field types, labels, safety keys, methods: errors, never ignored
+
+   Checker (aksir/checker.py), diagnostics carry node id + line:
+   - references resolve: entity refs, ui entity/form, port uses,
+     control-loop reads/writes, ui field bindings   (AKS-REF-001)
+   - required capabilities per node kind             (AKS-CAP-001)
+   - node caps subset of app grants, when declared   (AKS-CAP-002)
+   - secret/pii never reaches ui fields              (AKS-FLOW-001)
+   - secret/pii never egresses through a port input  (AKS-FLOW-002)
+   - composed cpu (api, ui->api, api->port) within
+     the app cpu bound, path named                   (AKS-BUDGET-001)
+   - control-loop cpu within its period              (AKS-BUDGET-002)
+   - actuator limit envelope present                 (AKS-SAFE-001)
+   - control-loop safety envelope present            (AKS-SAFE-002)
+   - max_speed inside actuator limit                 (AKS-SAFE-003)
+   - duplicate method+path routes / ui paths         (AKS-ROUTE-001)
+   - api method GET/POST, capability whitelist
+     (defense in depth for programmatic graphs)      (AKS-METHOD-001,
+                                                        AKS-CAP-003)
+*)

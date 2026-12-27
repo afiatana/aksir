@@ -15,11 +15,13 @@ and a clean install before moving to the next. Tag `v0.1.0` on GitHub last,
 once all three are live.
 
 Before any publish: bump the version in all three places if it ever changes
-(`pyproject.toml`, `packages/npm/package.json`, `packages/crate/Cargo.toml`),
-re-copy the Python sources into the npm package
-(`cp -r aksir packages/npm/python/aksir`, remove `__pycache__`), and rerun
-the test suite (`python3 -m unittest discover -s tests`, `cargo test` in
-`packages/crate`).
+(`pyproject.toml`, `packages/npm/package.json`, `packages/crate/Cargo.toml`)
+and rerun the test suite (`python3 -m unittest discover -s tests`,
+`cargo test` in `packages/crate`). The Python sources bundled in the npm
+package are a generated copy: `scripts/sync-npm.mjs` refreshes
+`packages/npm/python/aksir` from `aksir/`, runs automatically via the npm
+`prepack` hook, and CI fails if the committed copy drifted. Never edit the
+copy by hand.
 
 ## 1. PyPI
 

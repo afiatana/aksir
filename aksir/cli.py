@@ -42,9 +42,20 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         graph = _load(args.file)
-    except (OSError, ParseError) as exc:
-        diag = {"code": "AKS-PARSE-001", "node": None, "rule": str(exc),
-                "repair": "fix the .aks source"}
+    except ParseError as exc:
+        diags = exc.diagnostics()
+        if args.json:
+            print(json.dumps({"ok": False, "diagnostics": diags},
+                             indent=2))
+        else:
+            for d in diags:
+                print(f"{d['code']} line {d['line']}: {d['message']}\n"
+                      f"  hint: {d['hint']}")
+        return 2
+    except OSError as exc:
+        diag = {"code": "AKS-PARSE-001", "line": None, "node": None,
+                "message": str(exc), "rule": str(exc),
+                "hint": "check the file path", "repair": "check the file path"}
         print(json.dumps({"ok": False, "diagnostics": [diag]}, indent=2)
               if args.json else f"error: {exc}")
         return 2
@@ -168,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
                           "diagnostics": diags}, indent=2))
     elif diags:
         for d in diags:
-            print(f"{d['code']} {d['node']}: {d['rule']}\n  repair: {d['repair']}")
+            where = f"line {d['line']} " if d.get("line") else ""
+            print(f"{d['code']} {where}{d['node']}: {d['rule']}\n"
+                  f"  repair: {d['repair']}")
     else:
         print(f"ok: {len(graph.nodes)} nodes, graph {graph.hash[:19]}...")
     return 1 if diags else 0

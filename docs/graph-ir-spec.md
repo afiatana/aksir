@@ -281,3 +281,31 @@ simulation is refused while checker diagnostics exist. Example:
 `examples/robot.aks`. This is envelope simulation, not a safety
 certification; production robotics claims still require external audit,
 hardware-in-the-loop testing, and a ROS 2 adapter (not yet built).
+
+## Strictness and generated-server hardening (v0.2.0 audit)
+
+`.aks` source is LLM-written, so the parser is a security boundary:
+anything not understood is an error with a line number, never silently
+ignored. Unknown node kinds, blocks, budget keys/units, capabilities
+(whitelist: `db.read`, `db.write`, `api.read`, `api.write`,
+`net.egress`, `fs.read`, `fs.write`, `device.read`, `device.actuate`),
+field types, and data labels are rejected. Budget values are normalized
+at parse time (`cpu: 2s/req` is 2000ms/req and busts a 50ms bound;
+`cpu: fast` is malformed). Api methods are GET/POST only - PUT, PATCH,
+and DELETE are rejected until implemented, never generated as inserts.
+Api/ui paths accept only `/` plus `[A-Za-z0-9._~!$&()*+,=:@%-]`; quotes,
+backticks, `${...}`, semicolons, dot segments, and whitespace are
+rejected, and codegen additionally escapes every interpolated literal.
+
+Generated servers (all targets): request bodies are capped at
+1,000,000 bytes (413), must be a JSON object with known fields only,
+and are strictly type-validated with no coercion (null body, object for
+a bool field, string for a number -> 422); handlers run under
+try/catch / catch_unwind / host trap handling (500 JSON, server stays
+up). Schema migration is additive at startup: missing tables are
+created and missing columns added nullable, so adding a field does not
+crash a server reading an older database. Rename/destructive
+migrations are not implemented. Every ui node generates a page, served
+at its declared path unless an api route owns that path (then
+`/<uiName>.html`); the first page is also `/` and `index.html`.
+Generated UI renders data with `textContent`, never `innerHTML`.

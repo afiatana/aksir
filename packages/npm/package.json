@@ -1,1 +1,39 @@
-{"author":"Aaf Afiatna","bin":{"aksir":"bin/aksir.js"},"bugs":{"url":"https://github.com/afiatana/aksir/issues"},"description":"AI writes one graph. Aksir builds the whole system, on budget.","engines":{"node":">=18"},"files":["bin","python","README.md","LICENSE"],"homepage":"https://aksir.layardigital.agency","keywords":["ai","llm","agents","compiler","intermediate-representation","codegen","graph-ir"],"license":"Apache-2.0","name":"aksir","repository":{"type":"git","url":"git+https://github.com/afiatana/aksir.git"},"version":"0.2.0"}
+{
+  "author": "Aaf Afiatna",
+  "bin": {
+    "aksir": "bin/aksir.js"
+  },
+  "bugs": {
+    "url": "https://github.com/afiatana/aksir/issues"
+  },
+  "description": "AI writes one graph. Aksir builds the whole system, on budget.",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin",
+    "python",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://aksir.layardigital.agency",
+  "keywords": [
+    "ai",
+    "llm",
+    "agents",
+    "compiler",
+    "intermediate-representation",
+    "codegen",
+    "graph-ir"
+  ],
+  "license": "Apache-2.0",
+  "name": "aksir",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/afiatana/aksir.git"
+  },
+  "version": "0.2.0",
+  "scripts": {
+    "prepack": "node ../../scripts/sync-npm.mjs"
+  }
+}

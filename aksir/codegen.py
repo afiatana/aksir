@@ -1,12 +1,20 @@
 """Code generation: one graph -> backend + frontend (spec section 8).
 
-Prototype scope: list/create APIs over entities, one UI page per ui node.
+Prototype scope: list/create APIs over entities, one page per ui node.
 Generated code is a build artifact carrying the graph hash; secret/pii
 fields are excluded from API output and UI bindings by construction.
+
+Hardening (v0.2.0 audit): .aks source is LLM-written, so every value
+interpolated into generated code is escaped (JSON string literals for
+JS, quoted identifiers for SQL, HTML-escaped text for pages), request
+bodies are size-capped and strictly type-validated, every handler runs
+inside try/catch, schema changes migrate additively at startup, and
+the generated UI builds DOM with textContent - never innerHTML.
 """
 
 from __future__ import annotations
 
+import html
 import json
 import pathlib
 import re
@@ -16,16 +24,62 @@ from .parser import Graph
 
 _SQL_TYPES = {"uuid": "TEXT", "str": "TEXT", "money": "REAL",
               "int": "INTEGER", "float": "REAL", "bool": "INTEGER",
-              "decimal": "REAL", "time": "TEXT", "bytes": "BLOB"}
+              "decimal": "REAL", "time": "TEXT", "bytes": "TEXT",
+              "enum": "TEXT", "list": "TEXT"}
+
+BODY_LIMIT = 1_000_000
+
+
+def js_str(value: str) -> str:
+    """A safe JS/TS string literal for any interpolated value."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def rust_str(value: str) -> str:
+    """A safe Rust string literal for any interpolated value."""
+    out = []
+    for ch in value:
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append("\\u{%x}" % ord(ch))
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+def sql_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _base_type(t: str) -> str:
-    return re.sub(r"\(.*\)", "", t).strip("[]?")
+    t = t.rstrip("?")
+    if t.startswith("["):
+        return "list"
+    return re.sub(r"\(.*\)", "", t)
 
 
 def _str_bounds(t: str) -> tuple[int, int] | None:
-    m = re.match(r"str\((\d+)\.\.(\d+)\)", t)
+    m = re.match(r"str\((\d+)\.\.(\d+)\)", t.rstrip("?"))
     return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _enum_values(t: str) -> list[str] | None:
+    m = re.match(r"enum\(([^)]*)\)", t.rstrip("?"))
+    return m.group(1).split("|") if m else None
+
+
+def _list_elem(t: str) -> str | None:
+    t = t.rstrip("?")
+    return t[1:-1] if t.startswith("[") and t.endswith("]") else None
 
 
 def _entity_model(graph: Graph) -> dict:
@@ -34,8 +88,11 @@ def _entity_model(graph: Graph) -> dict:
         fields = {}
         for fname, f in ent.props["fields"].items():
             fields[fname] = {
-                "type": _base_type(f["type"]), "label": f["label"],
-                "bounds": _str_bounds(f["type"]),
+                "type": _base_type(f["type"]), "raw_type": f["type"],
+                "label": f["label"], "bounds": _str_bounds(f["type"]),
+                "enum": _enum_values(f["type"]),
+                "elem": _list_elem(f["type"]),
+                "optional": f["type"].endswith("?"),
                 "sql": _SQL_TYPES.get(_base_type(f["type"]), "TEXT"),
             }
         model[ent.name] = {"table": ent.name.lower(), "fields": fields,
@@ -63,183 +120,478 @@ def port_env_var(port) -> str:
                                    port.name).upper() + "_URL"
 
 
+def _type_check_js(fname: str, spec: dict) -> str:
+    """JS boolean expression: value v has the declared type."""
+    t = spec["type"]
+    if t == "str":
+        lo, hi = spec["bounds"] or (0, 10**9)
+        return (f'typeof v==="string"&&v.length>={lo}&&v.length<={hi}')
+    if t == "enum":
+        return f'{json.dumps(spec["enum"])}.includes(v)'
+    if t in ("uuid", "time", "bytes"):
+        return 'typeof v==="string"&&v.length>0'
+    if t == "bool":
+        return 'typeof v==="boolean"'
+    if t == "int":
+        return 'typeof v==="number"&&Number.isInteger(v)'
+    if t in ("money", "float", "decimal"):
+        return 'typeof v==="number"&&Number.isFinite(v)'
+    if t == "list":
+        elem = {"str": 'typeof x==="string"', "bool": 'typeof x==="boolean"',
+                "int": 'typeof x==="number"&&Number.isInteger(x)'}.get(
+                    spec["elem"],
+                    'typeof x==="number"&&Number.isFinite(x)'
+                    if spec["elem"] in ("money", "float", "decimal")
+                    else 'typeof x==="string"')
+        return f'Array.isArray(v)&&v.every(x=>{elem})'
+    return 'typeof v==="string"'  # entity reference: id string
+
+
 def _validate_js(ent: dict) -> list[str]:
-    """Specialized validation statements; no generic runtime model."""
+    """Strict validation: exact types, no coercion, unknown keys 422."""
     lines = []
+    known = [f for f in ent["fields"] if f != "id"]
+    lines.append(
+        f'for(const k of Object.keys(b))if(!{json.dumps(known)}.includes(k))'
+        f'return send(422,{{error:"unknown field: "+k}});')
     for fname, spec in ent["fields"].items():
         if fname == "id":
             continue
-        if spec["type"] == "str":
-            lo, hi = spec["bounds"] or (0, 10**9)
+        access = f'b[{js_str(fname)}]'
+        required = not spec["optional"] and spec["label"] not in ("secret", "pii")
+        check = _type_check_js(fname, spec)
+        if required:
             lines.append(
-                f'if(typeof b.{fname}!=="string"||b.{fname}.length<{lo}'
-                f'||b.{fname}.length>{hi})return send(422,{{error:"{fname} '
-                f'length must be {lo}..{hi}"}});')
-        elif spec["type"] in ("money", "int", "float", "decimal"):
-            req = "" if spec["label"] == "secret" else                 f'b.{fname}===undefined||'
+                f'{{const v={access};if(!({check}))return send(422,'
+                "{error:" + js_str(fname + " has the wrong type or is missing") + "});}")
+        else:
             lines.append(
-                f'if({req}(b.{fname}!==undefined&&typeof b.{fname}!=="number"))'
-                f'return send(422,{{error:"{fname} must be a number"}});')
+                f'{{const v={access};if(v!==undefined&&v!==null&&!({check}))'
+                "return send(422,{error:" + js_str(fname + " has the wrong type") + "});}")
     return lines
 
 
-def _server_ts(graph: Graph, model: dict) -> str:
-    """Emit specialized handlers per route.
+def _bind_js(fname: str, spec: dict) -> str:
+    if fname == "id":
+        return "id"
+    access = f'b[{js_str(fname)}]'
+    if spec["type"] == "bool":
+        return f'{access}===undefined||{access}===null?null:({access}?1:0)'
+    if spec["type"] == "list":
+        return (f'{access}===undefined||{access}===null?null:'
+                f'JSON.stringify({access})')
+    return f'{access}??null'
 
-    Optimization (maintainer directive, 27 Dec 2026): no embedded graph
-    model, no generic config/validator at runtime. Only the routes,
-    columns, and checks this graph actually uses are emitted, which cuts
-    artifact size and idle memory versus a generic interpreter runtime.
+
+def _pub_js(fname: str, spec: dict) -> str:
+    if fname == "id":
+        return "id"
+    access = f'b[{js_str(fname)}]'
+    return f'{access}??null'
+
+
+def _row_fix_js(ent: dict) -> str:
+    """Convert stored bool/list columns back to JSON types after SELECT."""
+    fixes = []
+    for fname in ent["public_fields"]:
+        spec = ent["fields"][fname]
+        if spec["type"] == "bool":
+            fixes.append(
+                f'for(const r of rows)if(r[{js_str(fname)}]!==null)'
+                f'r[{js_str(fname)}]=!!r[{js_str(fname)}];')
+        elif spec["type"] == "list":
+            fixes.append(
+                f'for(const r of rows)if(typeof r[{js_str(fname)}]==="string")'
+                f'{{try{{r[{js_str(fname)}]=JSON.parse(r[{js_str(fname)}])}}'
+                f'catch{{r[{js_str(fname)}]=[]}}}}')
+    return "".join(fixes)
+
+
+def _migration_js(model: dict) -> str:
+    """Additive migration: create missing tables, add missing columns.
+
+    Adding a field to an entity must not crash a server reading an
+    older database; new columns arrive nullable, old rows read null.
     """
-    schema = []
+    stmts = []
     for ent in model.values():
-        cols = ",".join(f'"{f}" {spec["sql"]}'
+        cols = ",".join(f'{sql_ident(f)} {spec["sql"]}'
                         for f, spec in ent["fields"].items())
-        schema.append(f'CREATE TABLE IF NOT EXISTS "{ent["table"]}"({cols})')
+        create = (f'CREATE TABLE IF NOT EXISTS {sql_ident(ent["table"])}'
+                  f'({cols})')
+        adds = []
+        for fname, spec in ent["fields"].items():
+            alter = (f'ALTER TABLE {sql_ident(ent["table"])} ADD COLUMN '
+                     f'{sql_ident(fname)} {spec["sql"]}')
+            adds.append(
+                f'if(!have.has({js_str(fname)}))db.exec({js_str(alter)});')
+        pragma = f'PRAGMA table_info({sql_ident(ent["table"])})'
+        stmts.append(
+            f'db.exec({js_str(create)});'
+            f'{{const have=new Set(db.prepare({js_str(pragma)}).all()'
+            f'.map(r=>r.name));{"".join(adds)}}}')
+    return "".join(stmts)
+
+
+def _port_call_js(port, created_expr: str | None) -> str:
+    """fetch() the port; on any failure answer 502 (no partial write)."""
+    has_body = port.props["method"] not in ("GET", "DELETE")
+    opts = [f'method:{js_str(port.props["method"])}']
+    if created_expr is not None and has_body:
+        opts.append('headers:{"content-type":"application/json"}')
+        opts.append(f'body:JSON.stringify({created_expr})')
+    opts.append(f'signal:AbortSignal.timeout({port_timeout_ms(port)})')
+    return (
+        f'let portRes;try{{const pr=await fetch('
+        f'process.env[{js_str(port_env_var(port))}]??'
+        f'{js_str(port.props["url"])},{{{",".join(opts)}}});'
+        f'const pt=await pr.text();'
+        f'if(!pr.ok)throw new Error("port status "+pr.status);'
+        f'try{{portRes=JSON.parse(pt)}}catch{{portRes=pt}}}}'
+        f'catch(e){{return send(502,{{error:'
+        + js_str("port " + port.name + " failed") + "});}")
+
+
+def _handlers_js(graph: Graph, model: dict) -> list[str]:
     handlers = []
     for api in graph.by_kind("api"):
         ref = (api.props.get("output") or "").strip("[]?")
         ent = model.get(ref)
         if ent is None:
             continue
-        pub = ",".join(f'"{f}"' for f in ent["public_fields"])
-        cond = (f'if(req.method==="{api.props["method"]}"'
-                f'&&url.pathname==="{api.props["path"]}")')
+        pub = ",".join(sql_ident(f) for f in ent["public_fields"])
+        select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
+        cond = (f'if(req.method==={js_str(api.props["method"])}'
+                f'&&url.pathname==={js_str(api.props["path"])})')
         if api.props["method"] == "GET":
-            q = chr(39)
-            rows = ('db.prepare(' + q
-                    + f'SELECT {pub} FROM "{ent["table"]}"' + q + ').all()')
+            rows = f'const rows=db.prepare({js_str(select)}).all();' \
+                   + _row_fix_js(ent)
             port = port_for(graph, api)
             if port is None:
-                handlers.append(f'{cond}return send(200,{rows});')
+                handlers.append(f'{cond}{{{rows}return send(200,rows);}}')
             else:
                 handlers.append(
-                    f'{cond}{{let portRes;try{{const pr=await fetch('
-                    f'process.env.{port_env_var(port)}??'
-                    f'{json.dumps(port.props["url"])},'
-                    f'{{method:"{port.props["method"]}",'
-                    f'signal:AbortSignal.timeout({port_timeout_ms(port)})}});'
-                    f'const pt=await pr.text();'
-                    f'if(!pr.ok)throw new Error("port status "+pr.status);'
-                    f'try{{portRes=JSON.parse(pt)}}catch{{portRes=pt}}}}'
-                    f'catch(e){{return send(502,{{error:"port '
-                    f'{port.name} failed"}})}}'
-                    f'return send(200,{{data:{rows},port:portRes}});}}')
+                    f'{cond}{{{rows}{_port_call_js(port, None)}'
+                    f'return send(200,{{data:rows,port:portRes}});}}')
         else:
             all_fields = list(ent["fields"])
-            cols = ",".join(f'"{f}"' for f in all_fields)
+            cols = ",".join(sql_ident(f) for f in all_fields)
             marks = ",".join("?" * len(all_fields))
-            vals = ",".join("id" if f == "id" else f"b.{f}??null"
+            insert = (f'INSERT INTO {sql_ident(ent["table"])}({cols})'
+                      f'VALUES({marks})')
+            vals = ",".join(_bind_js(f, ent["fields"][f])
                             for f in all_fields)
             pub_obj = ",".join(
-                f"{f}:{'id' if f == 'id' else 'b.' + f}"
+                f'{js_str(f)}:{_pub_js(f, ent["fields"][f])}'
                 for f in ent["public_fields"])
             body = "".join(_validate_js(ent))
             port = port_for(graph, api)
-            port_call = ""
-            created = f"{{{pub_obj}}}"
-            if port is not None:
-                # Call the port after validation, before the insert, so a
-                # port failure (502) leaves no partial write. Body carries
-                # only public fields - secret/pii never egress (checker
-                # AKS-FLOW-002 plus this projection).
-                created = f"{{...created,port:portRes}}"
-                has_body = port.props["method"] not in ("GET", "DELETE")
-                fetch_opts = (
-                    f'{{method:"{port.props["method"]}",'
-                    f'headers:{{"content-type":"application/json"}},'
-                    + (f'body:JSON.stringify(created),' if has_body else "")
-                    + f'signal:AbortSignal.timeout({port_timeout_ms(port)})}}')
-                port_call = (
-                    f'const created={{{pub_obj}}};let portRes;'
-                    f'try{{const pr=await fetch(process.env.'
-                    f'{port_env_var(port)}??{json.dumps(port.props["url"])},'
-                    f'{fetch_opts});'
-                    f'const pt=await pr.text();'
-                    f'if(!pr.ok)throw new Error("port status "+pr.status);'
-                    f'try{{portRes=JSON.parse(pt)}}catch{{portRes=pt}}}}'
-                    f'catch(e){{return send(502,{{error:"port '
-                    f'{port.name} failed"}})}}')
+            if port is None:
+                created = f'{{{pub_obj}}}'
+                port_call = ""
+            else:
+                created = f'{{...created,port:portRes}}'
+                port_call = (f'const created={{{pub_obj}}};'
+                             + _port_call_js(port, "created"))
             handlers.append(
-                f'{cond}{{let raw="";req.on("data",c=>raw+=c);'
-                f'req.on("end",async()=>{{let b;try{{b=JSON.parse(raw||"{{}}")}}'
-                f'catch{{return send(400,{{error:"invalid json"}})}}'
+                f'{cond}{{const b=await readBody(req,res);if(b===null)return;'
                 f'{body}const id=randomUUID();{port_call}'
-                "db.prepare('INSERT INTO \"" + ent["table"] + "\"(" + cols
-                + ")VALUES(" + marks + ")').run(" + vals + ");"
-                f'send(201,{created});}});return;}}')
-    schema_js = ";".join("db.exec('" + stmt + "')" for stmt in schema)
+                f'db.prepare({js_str(insert)}).run({vals});'
+                f'return send(201,{created});}}')
+    return handlers
+
+
+def ui_pages(graph: Graph, model: dict) -> list[tuple[str, str, str]]:
+    """(route, ui name, html) for every ui node, in declaration order.
+
+    A page is served at its declared path unless an api route owns that
+    path (the shop example: ui /products vs api GET /products), in
+    which case it is served at /<uiName>.html. The first page is also
+    served at / and emitted as index.html.
+    """
+    api_paths = {a.props["path"] for a in graph.by_kind("api")}
+    pages = []
+    for ui in graph.by_kind("ui"):
+        route = ui.props["path"] if ui.props["path"] not in api_paths \
+            else f'/{ui.name}.html'
+        pages.append((route, ui.name, _page_html(graph, model, ui)))
+    return pages
+
+
+def _server_ts(graph: Graph, model: dict) -> str:
+    pages = ui_pages(graph, model)
+    pages_obj = "{" + ",".join(
+        f'{js_str(route)}:{js_str(html_text)}'
+        for route, _name, html_text in pages) + "}"
+    first_route = pages[0][0] if pages else "/"
+    handlers = "\n".join(_handlers_js(graph, model))
     return f"""// Generated by Aksir from graph {graph.hash} - do not edit.
 import {{createServer}} from "node:http";
 import {{DatabaseSync}} from "node:sqlite";
 import {{randomUUID}} from "node:crypto";
-import {{readFileSync}} from "node:fs";
 const db=new DatabaseSync(process.env.AKSIR_DB??"aksir.db");
-{schema_js};
-const ui=readFileSync(new URL("./index.html",import.meta.url),"utf8");
+{_migration_js(model)}
+const PAGES={pages_obj};
+const FIRST_PAGE={js_str(first_route)};
 createServer(async(req,res)=>{{
-const send=(code,body,type="application/json")=>{{res.writeHead(code,{{"content-type":type,"x-aksir-graph":"{graph.hash}"}});res.end(typeof body==="string"?body:JSON.stringify(body));}};
+const send=(code,body,type="application/json")=>{{if(res.headersSent)return;res.writeHead(code,{{"content-type":type,"x-aksir-graph":{js_str(graph.hash)}}});res.end(typeof body==="string"?body:JSON.stringify(body));}};
+const readBody=(req,res)=>new Promise(resolve=>{{
+let size=0;const chunks=[];let done=false;
+const finish=v=>{{if(!done){{done=true;resolve(v);}}}};
+req.on("data",c=>{{size+=c.length;if(size>{BODY_LIMIT}){{send(413,{{error:"request body too large"}});req.destroy();finish(null);return;}}chunks.push(c);}});
+req.on("end",()=>{{let b;try{{b=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{{}}");}}catch{{send(400,{{error:"invalid json"}});return finish(null);}}
+if(b===null||typeof b!=="object"||Array.isArray(b)){{send(422,{{error:"request body must be a JSON object"}});return finish(null);}}
+finish(b);}});
+req.on("error",()=>{{send(400,{{error:"request error"}});finish(null);}});
+}});
+try{{
 const url=new URL(req.url??"/","http://localhost");
-if(url.pathname==="/"||url.pathname.endsWith(".html"))return send(200,ui,"text/html");
-{chr(10).join(handlers)}
+if(req.method==="GET"&&(url.pathname==="/"||url.pathname==="/index.html")){{
+const page=PAGES[FIRST_PAGE];if(page!==undefined)return send(200,page,"text/html");}}
+if(req.method==="GET"&&Object.prototype.hasOwnProperty.call(PAGES,url.pathname))
+return send(200,PAGES[url.pathname],"text/html");
+{handlers}
 send(404,{{error:"not found"}});
-}}).listen(Number(process.env.PORT??8787),()=>console.log("aksir app graph {graph.hash}"));
+}}catch(e){{send(500,{{error:"internal error"}});}}
+}}).listen(Number(process.env.PORT??8787),()=>console.log({js_str("aksir app graph " + graph.hash)}));
 """
 
 
-def _index_html(graph: Graph, model: dict) -> str:
-    ui = graph.by_kind("ui")[0] if graph.by_kind("ui") else None
-    if ui is None:
-        return "<!doctype html><title>Aksir</title><p>No UI node.</p>\n"
+def _page_html(graph: Graph, model: dict, ui) -> str:
     ent = model[ui.props["entity"]]
-    fields = [f for f in ui.props.get("fields", []) if f in ent["public_fields"]]
+    fields = [f for f in ui.props.get("fields", [])
+              if f in ent["public_fields"]]
     form_fields = [f for f in fields if f != "id"]
-    api_path = next((a.props["path"] for a in graph.by_kind("api")
-                     if a.props["method"] == "GET"), "/")
-    inputs = "\n".join(
-        f'      <label>{f} <input name="{f}" required></label>'
-        for f in form_fields)
-    html = f"""<!doctype html>
+    list_api = next((a.props["path"] for a in graph.by_kind("api")
+                     if a.props["method"] == "GET"
+                     and (a.props.get("output") or "").strip("[]?")
+                     == ui.props["entity"]), "/")
+    form_api = next((a for a in graph.by_kind("api")
+                     if a.name == ui.props.get("form_api")), None)
+    post_path = form_api.props["path"] if form_api else list_api
+    field_types = {f: ent["fields"][f]["type"] for f in form_fields}
+    inputs = []
+    for f in form_fields:
+        t = ent["fields"][f]["type"]
+        input_type = ("checkbox" if t == "bool"
+                      else "number" if t in ("money", "int", "float",
+                                             "decimal") else "text")
+        required = "" if t == "bool" or ent["fields"][f]["optional"] \
+            else " required"
+        inputs.append(
+            f'      <label>{html.escape(f)} '
+            f'<input name="{html.escape(f, quote=True)}" '
+            f'type="{input_type}"{required}></label>')
+    title = html.escape(ui.name)
+    heading = html.escape(ui.props["entity"])
+    page = f"""<!doctype html>
 <!-- Generated by Aksir from graph {graph.hash} - do not edit. -->
 <html lang="en"><head><meta charset="utf-8">
-<title>{ui.name}</title></head><body>
-<h1>{ui.props["entity"]}</h1>
+<title>{title}</title></head><body>
+<h1>{heading}</h1>
 <ul id="items"></ul>
 <form id="create">
-{inputs}
+{chr(10).join(inputs)}
   <button type="submit">Create</button>
 </form>
 <script>
-const API = {json.dumps(api_path)};
+const API = {js_str(list_api)};
+const POST_API = {js_str(post_path)};
 const FIELDS = {json.dumps(fields)};
+const FIELD_TYPES = {json.dumps(field_types)};
 async function load() {{
-  const rows = await (await fetch(API)).json();
-  document.getElementById("items").innerHTML =
-    rows.map(r => "<li>" + FIELDS.map(f => r[f]).join(" - ") + "</li>").join("");
+  const data = await (await fetch(API)).json();
+  const rows = Array.isArray(data) ? data : (data.data || []);
+  const list = document.getElementById("items");
+  list.replaceChildren();
+  for (const r of rows) {{
+    const li = document.createElement("li");
+    li.textContent = FIELDS.map(f => r[f] ?? "").join(" - ");
+    list.appendChild(li);
+  }}
 }}
 document.getElementById("create").addEventListener("submit", async (e) => {{
   e.preventDefault();
-  const data = Object.fromEntries(new FormData(e.target));
-  for (const k in data) if (!isNaN(Number(data[k])) && data[k] !== "") data[k] = Number(data[k]);
-  await fetch(API, {{ method: "POST", headers: {{ "content-type": "application/json" }},
-                      body: JSON.stringify(data) }});
+  const data = {{}};
+  for (const [k, t] of Object.entries(FIELD_TYPES)) {{
+    const el = e.target.elements.namedItem(k);
+    if (!el) continue;
+    if (t === "bool") data[k] = el.checked;
+    else if (["money", "int", "float", "decimal"].includes(t))
+      data[k] = Number(el.value);
+    else data[k] = el.value;
+  }}
+  await fetch(POST_API, {{ method: "POST",
+    headers: {{ "content-type": "application/json" }},
+    body: JSON.stringify(data) }});
   e.target.reset(); load();
 }});
 load();
 </script></body></html>
 """
-    return "\n".join(ln.strip() for ln in html.splitlines() if ln.strip()) + "\n"
+    return "\n".join(ln.strip() for ln in page.splitlines() if ln.strip()) + "\n"
+
+
+def _index_html(graph: Graph, model: dict) -> str:
+    pages = ui_pages(graph, model)
+    if not pages:
+        return "<!doctype html><title>Aksir</title><p>No UI node.</p>\n"
+    return pages[0][2]
 
 
 def build(graph: Graph, out_dir: str) -> list[str]:
     model = _entity_model(graph)
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    server = _server_ts(graph, model).replace("__GRAPH_HASH__", graph.hash)
-    (out / "server.ts").write_text(server, encoding="utf-8")
-    (out / "index.html").write_text(_index_html(graph, model), encoding="utf-8")
+    (out / "server.ts").write_text(_server_ts(graph, model),
+                                   encoding="utf-8")
+    (out / "index.html").write_text(_index_html(graph, model),
+                                    encoding="utf-8")
     (out / "graph.json").write_text(json.dumps(
         {"graph_hash": graph.hash,
          "nodes": [graph.nodes[k].canonical() for k in sorted(graph.nodes)]},
         indent=2), encoding="utf-8")
     return ["server.ts", "index.html", "graph.json"] + emit_interop(graph, out_dir)
+
+
+# Shared generated-Rust JSON helpers (native + WASM targets). Strict
+# top-level object parsing: a key inside a nested object value can
+# never masquerade as a top-level field, and wrong-typed values
+# (null/object/array for a bool, string for a number) fail validation
+# instead of being coerced or crashing the server.
+RUST_JSON_RUNTIME = r'''
+fn json_string(s: &str) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    if b.first() != Some(&b'"') { return None; }
+    let mut out = String::new();
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'"' => return Some((out, i + 1)),
+            b'\\' => {
+                i += 1;
+                match *b.get(i)? {
+                    b'n' => out.push('\n'),
+                    b't' => out.push('\t'),
+                    b'r' => out.push('\r'),
+                    b'b' => out.push('\u{8}'),
+                    b'f' => out.push('\u{c}'),
+                    b'u' => {
+                        let hex = s.get(i + 1..i + 5)?;
+                        let mut cp = u32::from_str_radix(hex, 16).ok()?;
+                        i += 4;
+                        if (0xD800..0xDC00).contains(&cp)
+                            && s.get(i + 1..i + 3) == Some("\\u") {
+                            if let Some(lo) = s.get(i + 3..i + 7)
+                                .and_then(|h| u32::from_str_radix(h, 16).ok()) {
+                                if (0xDC00..0xE000).contains(&lo) {
+                                    cp = 0x10000 + ((cp - 0xD800) << 10)
+                                        + (lo - 0xDC00);
+                                    i += 6;
+                                }
+                            }
+                        }
+                        out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                    }
+                    c => out.push(c as char),
+                }
+                i += 1;
+            }
+            _ => {
+                let ch_len = s[i..].chars().next()?.len_utf8();
+                out.push_str(&s[i..i + ch_len]);
+                i += ch_len;
+            }
+        }
+    }
+    None
+}
+fn json_value_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    match *b.first()? {
+        b'"' => json_string(s).map(|(_, n)| n),
+        b'{' | b'[' => {
+            let mut depth = 0i32;
+            let mut i = 0;
+            while i < b.len() {
+                match b[i] {
+                    b'"' => { i += json_string(&s[i..])?.1; continue; }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 { return Some(i + 1); }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            None
+        }
+        _ => {
+            let end = s.find(|c: char| c == ',' || c == '}' || c.is_whitespace())
+                .unwrap_or(s.len());
+            if end == 0 { None } else { Some(end) }
+        }
+    }
+}
+fn parse_fields(body: &str) -> Option<Vec<(String, String)>> {
+    let s = body.trim();
+    let mut rest = s.strip_prefix('{')?.trim_start();
+    let mut out = Vec::new();
+    if let Some(r) = rest.strip_prefix('}') {
+        return if r.trim().is_empty() { Some(out) } else { None };
+    }
+    loop {
+        let (key, n) = json_string(rest)?;
+        rest = rest[n..].trim_start().strip_prefix(':')?.trim_start();
+        let vlen = json_value_len(rest)?;
+        out.push((key, rest[..vlen].to_string()));
+        rest = rest[vlen..].trim_start();
+        if let Some(r) = rest.strip_prefix(',') {
+            rest = r.trim_start();
+        } else if let Some(r) = rest.strip_prefix('}') {
+            return if r.trim().is_empty() { Some(out) } else { None };
+        } else {
+            return None;
+        }
+    }
+}
+fn field_raw(body: &str, key: &str) -> Option<String> {
+    parse_fields(body)?.into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+fn get_str(body: &str, key: &str) -> Option<String> {
+    let raw = field_raw(body, key)?;
+    let (v, n) = json_string(raw.trim())?;
+    if n == raw.trim().len() { Some(v) } else { None }
+}
+fn get_num(body: &str, key: &str) -> Option<f64> {
+    let raw = field_raw(body, key)?;
+    let t = raw.trim();
+    if !(t.starts_with(|c: char| c.is_ascii_digit()) || t.starts_with('-')) {
+        return None;
+    }
+    t.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+fn get_bool(body: &str, key: &str) -> Option<bool> {
+    match field_raw(body, key)?.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+fn has_key(body: &str, key: &str) -> bool { field_raw(body, key).is_some() }
+fn is_null_field(body: &str, key: &str) -> bool {
+    field_raw(body, key).map(|v| v.trim() == "null").unwrap_or(false)
+}
+fn body_keys_ok(body: &str, known: &[&str]) -> bool {
+    let fields = match parse_fields(body) { Some(f) => f, None => return false };
+    let mut seen: Vec<&str> = Vec::new();
+    for (k, _) in &fields {
+        if !known.contains(&k.as_str()) || seen.contains(&k.as_str()) {
+            return false;
+        }
+        seen.push(k.as_str());
+    }
+    true
+}
+'''

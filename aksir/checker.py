@@ -6,14 +6,15 @@ machine-readable diagnostic is the product.
 
 from __future__ import annotations
 
-from .parser import Graph, Node
+from .parser import CAPABILITIES, Graph, Node
 
-_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_WRITE_METHODS = {"POST"}
 
 
 def _diag(code: str, node: Node, rule: str, repair: str,
           path: list[str] | None = None) -> dict:
-    d = {"code": code, "node": node.id, "rule": rule, "repair": repair}
+    d = {"code": code, "node": node.id, "line": node.line or None,
+         "rule": rule, "message": rule, "repair": repair, "hint": repair}
     if path:
         d["path"] = path
     return d
@@ -33,6 +34,51 @@ def check(graph: Graph) -> list[dict]:
     entities = {n.name: n for n in graph.by_kind("entity")}
     apis = {n.name: n for n in graph.by_kind("api")}
     ports = {n.name: n for n in graph.by_kind("port")}
+
+
+    # --- vocabulary / routes (defense in depth: parser rejects these
+    # too, but a graph built programmatically must not slip through) ---
+    for node in graph.nodes.values():
+        for cap in node.props.get("cap", []):
+            if cap not in CAPABILITIES:
+                diags.append(_diag(
+                    "AKS-CAP-003", node,
+                    f"unknown capability {cap!r}",
+                    "valid capabilities are "
+                    + ", ".join(sorted(CAPABILITIES))))
+    seen_routes: dict[tuple[str, str], Node] = {}
+    for api in graph.by_kind("api"):
+        if api.props["method"] not in ("GET", "POST"):
+            diags.append(_diag(
+                "AKS-METHOD-001", api,
+                f"unsupported api method {api.props['method']!r}",
+                "only GET and POST are implemented; PUT/PATCH/DELETE "
+                "are rejected, not generated as inserts"))
+        route = (api.props["method"], api.props["path"])
+        if route in seen_routes:
+            diags.append(_diag(
+                "AKS-ROUTE-001", api,
+                f"duplicate route {route[0]} {route[1]} also declared "
+                f"by {seen_routes[route].id}",
+                "give each api a unique method+path"))
+        seen_routes[route] = api
+    seen_ui: dict[str, Node] = {}
+    for ui in graph.by_kind("ui"):
+        if ui.props["path"] in seen_ui:
+            diags.append(_diag(
+                "AKS-ROUTE-001", ui,
+                f"duplicate ui path {ui.props['path']} also declared "
+                f"by {seen_ui[ui.props['path']].id}",
+                "give each ui page a unique path"))
+        seen_ui[ui.props["path"]] = ui
+    for ent in graph.by_kind("entity"):
+        for fname, spec in ent.props["fields"].items():
+            ref = spec["type"].rstrip("?")
+            if ref[:1].isupper() and ref not in entities:
+                diags.append(_diag(
+                    "AKS-REF-001", ent,
+                    f"field {fname} references unknown entity {ref}",
+                    f"declare entity {ref} or fix the field type"))
 
     # --- references -----------------------------------------------------
     for api in graph.by_kind("api"):

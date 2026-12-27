@@ -3,12 +3,15 @@
 **AI writes one graph. Aksir builds the whole system, on budget.**
 
 Aksir (*aksara* + IR) is an AI-native intermediate language: agents patch one
-semantic graph, the compiler enforces capability, safety, and resource
-budgets, and codegen emits backend, frontend, and edge/robotics targets that
-run light on CPU, GPU, and low-memory devices.
+semantic graph, the compiler checks capability, data-flow, and resource
+budgets statically, and codegen emits backend, frontend, and edge targets
+that run light on CPU and low-memory devices.
 
-> Status: design phase. Nothing here is production-ready yet. Benchmarks,
-> not claims, will decide what Aksir is good at.
+> Status: design phase, alpha. Nothing here is production-ready yet.
+> Benchmarks, not claims, will decide what Aksir is good at. The honest
+> positioning today: an IR for agent-written CRUD systems that is safe to
+> generate — strict parsing, checked budgets/capabilities, and generated
+> servers that validate input and do not crash on hostile bodies.
 
 ## Install (v0.2.0 alpha)
 
@@ -19,36 +22,63 @@ cargo install aksir   # crates.io: Rust parser/checker subset
 
 npm package is prepared but not yet published (registry account pending).
 
+## What exists today
+
+- **One semantic graph, patched by agents.** Typed nodes with stable IDs;
+  delta patches per node against content hashes, with a provenance trail
+  (`aksir explain`) recording which agent changed what and why.
+- **Static checks.** Capabilities (whitelist; typos are errors), secret/pii
+  data flow to UI and egress ports, and composed CPU budgets are checked
+  at build time with machine-readable diagnostics. Budgets are **not**
+  enforced at runtime yet — there is no scheduler quota or deadline.
+- **Codegen.** TypeScript (Node, zero dependencies), native Rust
+  (zero crates), and WASM targets from the same graph: list/create APIs
+  (GET/POST only), one page per UI node, SQLite schema with additive
+  startup migration (new columns only), typed interop ports with
+  server-side invocation, plus OpenAPI, MCP tool definitions, and a
+  typed client. Generated servers size-cap and strictly type-validate
+  request bodies and answer 500 instead of dying on handler errors.
+- **Robotics envelope simulation.** Declared sensor/actuator limits and
+  control-loop safety envelopes are checked and simulated in a
+  deterministic digital twin. This is simulation, not safety
+  certification; there is no ROS 2 adapter yet.
+- **Agent tooling.** [`llms.txt`](llms.txt) is one compact file an LLM can
+  read to write correct `.aks` first try (every example in it is tested);
+  [`docs/grammar.ebnf`](docs/grammar.ebnf) is the formal grammar;
+  `aksir check --json` reports all parse errors in one pass with line
+  numbers and repair hints, and checker diagnostics carry node lines.
+
+## Roadmap (not implemented)
+
+- Authentication and authorization — capabilities are build-time checks;
+  generated endpoints are currently public.
+- Real-app basics: primary keys/constraints beyond types, relations,
+  update/delete, path parameters, pagination.
+- A custom-logic escape hatch (typed node pointing at hand-written code)
+  so systems are not capped at simple CRUD.
+- An MCP server for check/patch/explain.
+- Runtime budget enforcement, realtime channels, ROS 2/DDS/MQTT
+  adapters, GPU/VRAM budget algebra, destructive/rename migrations,
+  and formal proof for critical modules.
+
 ## Why another language for AI?
 
 Existing AI-native languages optimize one axis each: token-minimal syntax,
 agent orchestration, or formal proof. Aksir is built around three things
-together:
-
-1. **One semantic graph, patched by agents.** The source of truth is a graph
-   of typed nodes with stable IDs. Agents send delta patches per node instead
-   of rewriting files — fewer tokens, smaller diffs, localized repairs.
-2. **Budgets as types.** CPU-ms, RAM-MB, VRAM, latency, energy, and token
-   cost are declared per component, checked by the compiler, and enforced by
-   the runtime scheduler across CPU, GPU, NPU, and edge devices.
-3. **Tiered contracts.** Capabilities, data flow, and robotics safety
-   envelopes are checked statically, property-tested, simulated in a digital
-   twin, and formally proved only where it is critical.
-
-From that one graph, Aksir emits the whole system: database schema and
-migrations, backend API, frontend UI and state, realtime channels, and
-edge/robotics adapters (ROS 2, DDS, MQTT). Typed ports generate SDKs,
-OpenAPI, and MCP/A2A schemas so Aksir sits beside Laravel, React, Rust, or
-Python instead of replacing them.
+together: one graph agents patch instead of rewriting files, budgets and
+capabilities checked by the compiler, and tiered contracts (static checks
+first; simulation and proof only where critical). Typed ports let Aksir
+sit beside Laravel, React, Rust, or Python instead of replacing them.
 
 ## Sketch
 
 ```aks
 aksir 1
 app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
-entity Product { id: uuid, name: str, price: money }
-api GET /products -> [Product] cap { db.read }
-ui page /products list Product cap { api.read }
+entity Product { id: uuid, name: str(1..120), price: money }
+api listProducts GET /products -> [Product] cap { db.read }
+api createProduct POST /products <- Product -> Product cap { db.write }
+ui productsPage /shop list Product fields { name, price } form createProduct cap { api.read, api.write }
 ```
 
 ```sh
@@ -59,7 +89,7 @@ aksir build          # emit backend, frontend, and edge targets
 aksir explain        # why a node exists: provenance trail per node
 ```
 
-## Roadmap
+## Phases
 
 - Phase 0 — name, license, Graph IR specification
 - Phase 1 — IR checker: types, effects, capabilities, budgets; delta patches
@@ -67,7 +97,8 @@ aksir explain        # why a node exists: provenance trail per node
   with public reproducible benchmarks
 - Phase 3 — interop ports: embed in existing stacks, SDK/OpenAPI/MCP output,
   server-side port invocation (v0.2.0); `aksir explain` provenance trail (v0.2.0)
-- Phase 4 — edge/robotics profile, ROS 2 adapter, safety envelopes, simulation
+- Phase 4 — edge/robotics profile: safety envelopes + simulation done;
+  ROS 2 adapter and hardware-in-the-loop still roadmap
 
 ## License
 

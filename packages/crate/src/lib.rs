@@ -110,6 +110,88 @@ fn parse_entity_fields(line: &str, lineno: usize) -> Result<BTreeMap<String, Str
     Ok(fields)
 }
 
+
+const CAPABILITIES: [&str; 9] = [
+    "db.read", "db.write", "api.read", "api.write", "net.egress",
+    "fs.read", "fs.write", "device.read", "device.actuate",
+];
+
+fn err(lineno: usize, message: String) -> ParseError {
+    ParseError { line: lineno, message }
+}
+
+/// Strict vocabulary checks mirroring the Python reference parser:
+/// unknown capabilities, unsupported api methods, unsafe paths, and
+/// malformed budget items are errors, never silently ignored.
+fn validate_line(kind: &str, line: &str, lineno: usize) -> Result<(), ParseError> {
+    if let Some(caps) = block(line, "cap") {
+        for cap in caps.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+            if !CAPABILITIES.contains(&cap) {
+                return Err(err(lineno, format!(
+                    "unknown capability `{cap}`: valid capabilities are {}",
+                    CAPABILITIES.join(", "))));
+            }
+        }
+    }
+    if let Some(budget) = block(line, "budget") {
+        for item in budget.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+            let (key, value) = item.split_once(':').ok_or_else(|| {
+                err(lineno, format!("malformed budget item `{item}`"))
+            })?;
+            let key = key.trim().split_whitespace().next().unwrap_or("");
+            if !matches!(key, "ram" | "vram" | "cpu" | "latency" | "token" | "energy") {
+                return Err(err(lineno, format!("unknown budget key `{key}`")));
+            }
+            let value = value.trim().trim_start_matches('$');
+            let numeric: String = value.chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+            let unit = &value[numeric.len()..];
+            if numeric.parse::<f64>().is_err() || unit.is_empty() {
+                return Err(err(lineno, format!(
+                    "malformed budget item `{item}`: expected e.g. `cpu: 50ms/req`")));
+            }
+            let units: &[&str] = match key {
+                "ram" | "vram" => &["kb", "mb", "gb"],
+                "cpu" => &["us/req", "ms/req", "s/req"],
+                "latency" => &["ms", "s"],
+                "token" => &["/req"],
+                _ => &["mwh", "wh"],
+            };
+            if !units.contains(&unit) {
+                return Err(err(lineno, format!(
+                    "budget {key} needs a unit ({}), got `{item}`",
+                    units.join("/"))));
+            }
+        }
+    }
+    let toks: Vec<&str> = line.split_whitespace().collect();
+    if kind == "api" {
+        let method = toks.get(2).copied().unwrap_or("");
+        if !matches!(method, "GET" | "POST") {
+            return Err(err(lineno, format!(
+                "unsupported api method `{method}`: only GET and POST are implemented")));
+        }
+        validate_path(toks.get(3).copied().unwrap_or(""), lineno)?;
+    }
+    if kind == "ui" {
+        validate_path(toks.get(2).copied().unwrap_or(""), lineno)?;
+    }
+    Ok(())
+}
+
+fn validate_path(path: &str, lineno: usize) -> Result<(), ParseError> {
+    let ok = path.starts_with('/')
+        && path.chars().all(|c| c.is_ascii_alphanumeric()
+            || "/._~!$&()*+,=:@%-".contains(c))
+        && !path.contains("//")
+        && !path.split('/').any(|seg| seg == "." || seg == "..");
+    if ok {
+        Ok(())
+    } else {
+        Err(err(lineno, format!("unsafe path `{path}`")))
+    }
+}
+
 /// Parse `.aks` source: magic header `aksir 1`, then one node per line.
 pub fn parse(source: &str) -> Result<Graph, ParseError> {
     let mut lines = source
@@ -148,6 +230,7 @@ pub fn parse(source: &str) -> Result<Graph, ParseError> {
                 message: format!("duplicate node id {id}"),
             });
         }
+        validate_line(kind, &line, lineno)?;
         let fields = if kind == "entity" {
             parse_entity_fields(&line, lineno)?
         } else {
@@ -347,6 +430,21 @@ mod tests {
     #[test]
     fn missing_header_is_parse_error() {
         assert!(parse("app shop\n").is_err());
+    }
+
+
+    #[test]
+    fn strict_vocabulary_is_enforced() {
+        for bad in [
+            "api d DELETE /x -> [Product] cap { db.write }",
+            "api d GET /x\";evil()// -> [Product] cap { db.read }",
+            "api d GET /x -> [Product] cap { db.raed }",
+            "api d GET /x -> [Product] cap { db.read } budget { cpu: fast }",
+            "api d GET /x -> [Product] cap { db.read } budget { cpu: 2 }",
+        ] {
+            let src = format!("aksir 1\napp s\nentity Product {{ id: uuid }}\n{bad}\n");
+            assert!(parse(&src).is_err(), "should reject: {bad}");
+        }
     }
 
     #[test]

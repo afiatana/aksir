@@ -111,8 +111,12 @@ def serialize(graph: Graph) -> str:
 
 
 def _node_from_line(line: str) -> Node:
-    graph = parse("aksir 1\napp _patch\n" + line + "\n")
-    nodes = [n for n in graph.nodes.values() if n.kind != "app"]
+    if line.strip().startswith("app "):
+        graph = parse("aksir 1\n" + line + "\n")
+        nodes = list(graph.nodes.values())
+    else:
+        graph = parse("aksir 1\napp _patch\n" + line + "\n")
+        nodes = [n for n in graph.nodes.values() if n.kind != "app"]
     if len(nodes) != 1:
         raise PatchError(f"patch line must define exactly one node: {line}")
     return nodes[0]
