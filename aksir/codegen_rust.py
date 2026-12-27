@@ -323,11 +323,12 @@ def _handlers(graph: Graph, model: dict) -> str:
                         f'{rust_str(sep + key + ":{}")},'
                         f'col_text(stmt,{i})));}}')
                 else:
+                    quoted_fmt = rust_str(sep + key + ':"{}"')
                     cols.append(
                         f'if sqlite3_column_type(stmt,{i})==5 '
                         f'{{row.push_str({rust_str(sep + key + ":null")});}} '
                         f'else {{row.push_str(&format!('
-                        f'{rust_str(sep + key + ':"{}"')},'
+                        f'{quoted_fmt},'
                         f'esc(&col_text(stmt,{i}))));}}')
             body = "\n".join(cols)
             pub = ",".join(sql_ident(f) for f in ent["public_fields"])
