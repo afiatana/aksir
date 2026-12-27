@@ -1,0 +1,13 @@
+[package]
+name = "aksir"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "AI writes one graph. Aksir builds the whole system, on budget. Rust parser/checker subset for the Aksir graph IR."
+homepage = "https://aksir.layardigital.agency"
+repository = "https://github.com/afiatana/aksir"
+readme = "README.md"
+keywords = ["ai", "compiler", "codegen", "graph-ir", "agents"]
+categories = ["command-line-utilities", "compilers"]
+
+[dependencies]

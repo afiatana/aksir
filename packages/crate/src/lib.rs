@@ -1,0 +1,361 @@
+//! Aksir Rust front-end subset: `.aks` parser, canonical graph hash, and a
+//! checker subset (secret/pii fields must not reach UI bindings).
+//!
+//! Alpha / design phase. The reference compiler is the Python package.
+//! The canonical form hashed here is line-based and is not yet byte-identical
+//! to the Python reference hash; hashes are implementation-scoped until the
+//! spec freezes canonical serialization.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub const KINDS: [&str; 8] = [
+    "app",
+    "entity",
+    "api",
+    "ui",
+    "port",
+    "sensor",
+    "actuator",
+    "control-loop",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    /// Whitespace-normalized source line for the node.
+    pub line: String,
+    /// Entity fields: name -> data label (public/internal/secret/pii).
+    pub fields: BTreeMap<String, String>,
+    /// UI-bound field names from `fields { ... }`.
+    pub ui_fields: Vec<String>,
+    /// Entity name a ui node lists, if any.
+    pub lists: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Graph {
+    pub nodes: BTreeMap<String, Node>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub line: usize,
+    pub message: String,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+impl std::error::Error for ParseError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: &'static str,
+    pub node: String,
+    pub rule: String,
+    pub repair: &'static str,
+}
+
+fn normalize(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Extract the contents of a named `{ ... }` block, e.g. `fields { a, b }`.
+fn block<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    let start = line.find(name)? + name.len();
+    let rest = line[start..].trim_start();
+    let inner = rest.strip_prefix('{')?;
+    let end = inner.find('}')?;
+    Some(&inner[..end])
+}
+
+fn parse_entity_fields(line: &str, lineno: usize) -> Result<BTreeMap<String, String>, ParseError> {
+    let open = line.find('{').ok_or_else(|| ParseError {
+        line: lineno,
+        message: format!("malformed entity: {line}"),
+    })?;
+    let close = line.rfind('}').ok_or_else(|| ParseError {
+        line: lineno,
+        message: format!("malformed entity: {line}"),
+    })?;
+    let mut fields = BTreeMap::new();
+    for item in line[open + 1..close].split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let (name, rest) = item.split_once(':').ok_or_else(|| ParseError {
+            line: lineno,
+            message: format!("malformed field: {item}"),
+        })?;
+        let mut parts = rest.split_whitespace();
+        let _ty = parts.next().ok_or_else(|| ParseError {
+            line: lineno,
+            message: format!("malformed field: {item}"),
+        })?;
+        let label = parts.next().unwrap_or("internal");
+        if !matches!(label, "public" | "internal" | "secret" | "pii") {
+            return Err(ParseError {
+                line: lineno,
+                message: format!("unknown data label {label}"),
+            });
+        }
+        fields.insert(name.trim().to_string(), label.to_string());
+    }
+    Ok(fields)
+}
+
+/// Parse `.aks` source: magic header `aksir 1`, then one node per line.
+pub fn parse(source: &str) -> Result<Graph, ParseError> {
+    let mut lines = source
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    match lines.next() {
+        Some("aksir 1") => {}
+        _ => {
+            return Err(ParseError {
+                line: 1,
+                message: "missing magic header `aksir 1`".to_string(),
+            })
+        }
+    }
+    let mut graph = Graph::default();
+    for (i, raw) in lines.enumerate() {
+        let lineno = i + 2;
+        let line = normalize(raw);
+        let mut parts = line.split_whitespace();
+        let kind = parts.next().unwrap_or("");
+        if !KINDS.contains(&kind) {
+            return Err(ParseError {
+                line: lineno,
+                message: format!("unknown node kind `{kind}`"),
+            });
+        }
+        let name = parts.next().ok_or_else(|| ParseError {
+            line: lineno,
+            message: format!("{kind} node missing a name"),
+        })?;
+        let id = format!("{kind}.{name}");
+        if graph.nodes.contains_key(&id) {
+            return Err(ParseError {
+                line: lineno,
+                message: format!("duplicate node id {id}"),
+            });
+        }
+        let fields = if kind == "entity" {
+            parse_entity_fields(&line, lineno)?
+        } else {
+            BTreeMap::new()
+        };
+        let ui_fields = if kind == "ui" {
+            block(&line, "fields")
+                .map(|b| {
+                    b.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let lists = if kind == "ui" {
+            let toks: Vec<&str> = line.split_whitespace().collect();
+            toks.iter()
+                .position(|t| *t == "list")
+                .and_then(|p| toks.get(p + 1))
+                .map(|s| s.to_string())
+        } else {
+            None
+        };
+        graph.nodes.insert(
+            id.clone(),
+            Node {
+                id,
+                kind: kind.to_string(),
+                name: name.to_string(),
+                line,
+                fields,
+                ui_fields,
+                lists,
+            },
+        );
+    }
+    Ok(graph)
+}
+
+impl Graph {
+    /// Canonical form: nodes sorted by id, `id<TAB>normalized-line` per row.
+    pub fn canonical(&self) -> String {
+        self.nodes
+            .values()
+            .map(|n| format!("{}\t{}", n.id, n.line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub fn hash(&self) -> String {
+        format!("sha256:{}", sha256_hex(self.canonical().as_bytes()))
+    }
+}
+
+/// Checker subset: secret/pii entity fields must not be bound into a UI.
+pub fn check(graph: &Graph) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    for node in graph.nodes.values().filter(|n| n.kind == "ui") {
+        let Some(entity_name) = &node.lists else {
+            continue;
+        };
+        let Some(entity) = graph.nodes.get(&format!("entity.{entity_name}")) else {
+            continue;
+        };
+        for field in &node.ui_fields {
+            if let Some(label) = entity.fields.get(field) {
+                if label == "secret" || label == "pii" {
+                    diags.push(Diagnostic {
+                        code: "AKS-FLOW-001",
+                        node: node.id.clone(),
+                        rule: format!("{label} field {entity_name}.{field} reaches the UI"),
+                        repair: "remove the field from the ui binding or add a declassification policy",
+                    });
+                }
+            }
+        }
+    }
+    diags
+}
+
+// --- SHA-256 (FIPS 180-4), zero external crates ---------------------------
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (slot, val) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *slot = slot.wrapping_add(val);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHOP: &str = "aksir 1\n\
+        app shop budget { ram: 128mb, cpu: 50ms/req }\n\
+        entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }\n\
+        api listProducts GET /products -> [Product] cap { db.read }\n\
+        ui productsPage /products list Product fields { name, price } cap { api.read }\n";
+
+    #[test]
+    fn sha256_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn parses_shop_and_hash_is_stable() {
+        let g = parse(SHOP).unwrap();
+        assert_eq!(g.nodes.len(), 4);
+        assert!(g.hash().starts_with("sha256:"));
+        assert_eq!(g.hash(), parse(SHOP).unwrap().hash());
+        assert!(check(&g).is_empty());
+    }
+
+    #[test]
+    fn secret_field_in_ui_is_rejected() {
+        let bad = SHOP.replace("fields { name, price }", "fields { name, price, cost }");
+        let diags = check(&parse(&bad).unwrap());
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, "AKS-FLOW-001");
+        assert_eq!(diags[0].node, "ui.productsPage");
+    }
+
+    #[test]
+    fn missing_header_is_parse_error() {
+        assert!(parse("app shop\n").is_err());
+    }
+
+    #[test]
+    fn robotics_kinds_parse() {
+        let src = "aksir 1\n\
+            app rover budget { ram: 32mb }\n\
+            sensor lidar range_m float cap { device.read }\n\
+            actuator motor speed float cap { device.actuate } limit { speed: -1..1 }\n\
+            control-loop drive 20hz reads lidar writes motor safety { stop_distance_m: 0.5, max_speed: 0.8 }\n";
+        assert_eq!(parse(src).unwrap().nodes.len(), 4);
+    }
+}

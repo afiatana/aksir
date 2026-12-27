@@ -1,0 +1,40 @@
+# Aksir
+
+**AI writes one graph. Aksir builds the whole system, on budget.**
+
+Aksir (*aksara* + IR) is an AI-native intermediate language: agents patch one
+semantic graph, the compiler enforces capability, safety, and resource
+budgets, and codegen emits backend, frontend, and edge/robotics targets that
+run light on CPU, GPU, and low-memory devices.
+
+> Status: alpha (0.1.0), design phase. Nothing here is production-ready yet.
+
+## Install
+
+```sh
+npm install -g aksir
+```
+
+Requires Node >= 18 and Python >= 3.10 on PATH. The reference compiler is
+zero-dependency Python; this package bundles its sources and runs them via
+your system Python. No npm dependencies.
+
+## Use
+
+```sh
+aksir check app.aks --json          # machine-readable diagnostics for agents
+aksir budget app.aks                # resource budget report
+aksir build app.aks --out dist      # emit TypeScript backend + frontend
+aksir build app.aks --target rust   # native zero-crate Rust target
+aksir build app.aks --target wasm   # WebAssembly target
+aksir patch app.aks delta.json --out app2.aks
+aksir simulate robot.aks --json     # robotics safety-envelope simulation
+```
+
+Exit codes: `0` ok, `1` checker diagnostics, `2` parse/usage error.
+
+## Links
+
+- Homepage: https://aksir.layardigital.agency
+- Repository: https://github.com/afiatana/aksir
+- License: Apache-2.0
