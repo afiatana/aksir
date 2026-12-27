@@ -1,0 +1,5 @@
+aksir 1
+app shop budget { ram: 128mb, cpu: 50ms/req }
+entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
+api listProducts GET /products -> [Product] cap { db.read }
+ui productsPage /products list Product fields { name, price, cost } cap { api.read }
