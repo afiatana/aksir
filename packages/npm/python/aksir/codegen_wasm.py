@@ -11,6 +11,9 @@ store. It exports aksir_alloc/aksir_handle; input is
 Honest scope: in-memory store (persistence is a host concern, Phase 3
 port), single instance, no sockets inside the module - which is exactly
 what makes it portable to browsers, edge runtimes, and robotics hosts.
+Port invocation is NOT implemented here: an api that `uses` a port is
+served without calling it, because egress needs a host import that does
+not exist yet. Checker/build behavior is unchanged; see spec Phase 3.
 """
 
 from __future__ import annotations

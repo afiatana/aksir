@@ -13,7 +13,8 @@ from __future__ import annotations
 import json
 import pathlib
 
-from .codegen import _entity_model, _index_html
+from .codegen import (_entity_model, _index_html, port_env_var, port_for,
+                      port_timeout_ms)
 from .interop import emit_interop
 from .parser import Graph
 
@@ -122,6 +123,68 @@ fn respond(stream: &mut std::net::TcpStream, code: u32, ctype: &str, body: &str)
 '''
 
 
+_PORT_RUNTIME = r'''
+// Port invocation (std only): plain HTTP/1.1. https:// ports return Err
+// here and the handler answers 502 - TLS needs a crate, which this
+// zero-crate target deliberately does not take.
+fn port_call(method: &str, url: &str, body: Option<&str>, timeout_ms: u64)
+    -> Result<String, String> {
+    let rest = url.strip_prefix("http://")
+        .ok_or_else(|| "https port unsupported in rust target".to_string())?;
+    let (hostport, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let addr: std::net::SocketAddr = {
+        use std::net::ToSocketAddrs;
+        let hp = if hostport.contains(':') { hostport.to_string() }
+                 else { format!("{}:80", hostport) };
+        hp.to_socket_addrs().map_err(|e| e.to_string())?
+            .next().ok_or("dns: no address")?
+    };
+    let dur = std::time::Duration::from_millis(timeout_ms);
+    let mut s = std::net::TcpStream::connect_timeout(&addr, dur)
+        .map_err(|e| e.to_string())?;
+    let _ = s.set_read_timeout(Some(dur));
+    let _ = s.set_write_timeout(Some(dur));
+    let payload = body.unwrap_or("");
+    let req = format!("{} {} HTTP/1.1\r\nhost: {}\r\ncontent-type: \
+        application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        method, path, hostport, payload.len(), payload);
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut raw = String::new();
+    s.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+    let mut parts = raw.splitn(2, "\r\n\r\n");
+    let head = parts.next().unwrap_or("");
+    let mut resp_body = parts.next().unwrap_or("").to_string();
+    let status: u32 = head.split_whitespace().nth(1)
+        .and_then(|v| v.parse().ok()).unwrap_or(0);
+    if head.to_lowercase().contains("transfer-encoding: chunked") {
+        let mut out = String::new();
+        let mut rest = resp_body.as_str();
+        loop {
+            let nl = match rest.find("\r\n") { Some(i) => i, None => break };
+            let size = usize::from_str_radix(rest[..nl].trim(), 16)
+                .unwrap_or(0);
+            if size == 0 { break; }
+            let start = nl + 2;
+            out.push_str(&rest[start..(start + size).min(rest.len())]);
+            rest = &rest[(start + size + 2).min(rest.len())..];
+        }
+        resp_body = out;
+    }
+    if (200..300).contains(&status) { Ok(resp_body) }
+    else { Err(format!("port status {}", status)) }
+}
+fn port_json(raw: &str) -> String {
+    // Embed JSON responses verbatim; quote anything else as a string.
+    let t = raw.trim();
+    if t.starts_with('{') || t.starts_with('[') { t.to_string() }
+    else { format!("\"{}\"", esc(raw)) }
+}
+'''
+
+
 def _handlers(graph: Graph, model: dict) -> str:
     out = []
     for api in graph.by_kind("api"):
@@ -147,6 +210,26 @@ def _handlers(graph: Graph, model: dict) -> str:
                         f'esc(&col_text(stmt,{i}))));')
             body = "\n".join(cols)
             pub = ",".join(f'\\"{f}\\"' for f in ent["public_fields"])
+            port = port_for(graph, api)
+            if port is None:
+                get_tail = ('return respond(&mut stream, 200, '
+                            '"application/json", &rows);')
+            else:
+                get_tail = f'''
+            let port_url = std::env::var("{port_env_var(port)}")
+                .unwrap_or_else(|_| "{port.props['url']}".to_string());
+            match port_call("{port.props['method']}", &port_url, None,
+                    {port_timeout_ms(port)}) {{
+                Ok(r) => {{
+                    let merged = format!("{{\\"data\\":{{}},\\"port\\":{{}}}}",
+                                         rows, port_json(&r));
+                    return respond(&mut stream, 200, "application/json",
+                                   &merged);
+                }}
+                Err(_) => return respond(&mut stream, 502,
+                    "application/json",
+                    "{{\\"error\\":\\"port {port.name} failed\\"}}"),
+            }}'''
             out.append(f'''
         if method == "GET" && path == "{path}" {{
             let stmt = prepare("SELECT {pub} FROM \\"{ent['table']}\\"");
@@ -164,7 +247,7 @@ def _handlers(graph: Graph, model: dict) -> str:
                 sqlite3_finalize(stmt);
             }}
             rows.push(']');
-            return respond(&mut stream, 200, "application/json", &rows);
+            {get_tail}
         }}''')
         else:
             checks, binds, pub_parts = [], [], []
@@ -225,18 +308,37 @@ def _handlers(graph: Graph, model: dict) -> str:
                 else:
                     fmt_args.append(f"v_{f}")
             fmt = "{{" + ",".join(pub_parts) + "}}"
+            port = port_for(graph, api)
+            port_call = ""
+            final_expr = "created"
+            if port is not None:
+                has_body = port.props["method"] not in ("GET", "DELETE")
+                body_arg = "Some(&created)" if has_body else "None"
+                port_call = f'''
+            let created = format!("{fmt}", {", ".join(fmt_args)});
+            let port_url = std::env::var("{port_env_var(port)}")
+                .unwrap_or_else(|_| "{port.props['url']}".to_string());
+            let port_res = match port_call("{port.props['method']}",
+                    &port_url, {body_arg}, {port_timeout_ms(port)}) {{
+                Ok(r) => port_json(&r),
+                Err(_) => return respond(&mut stream, 502,
+                    "application/json",
+                    "{{\\"error\\":\\"port {port.name} failed\\"}}"),
+            }};'''
+                final_expr = ('format!("{},\\"port\\":{}}}", '
+                              '&created[..created.len()-1], port_res)')
             out.append(f'''
         if method == "POST" && path == "{path}" {{
             {"".join(checks)}
-            let id = uuid();
+            let id = uuid();{port_call}
             let stmt = prepare("INSERT INTO \\"{ent['table']}\\"({cols})VALUES({marks})");
             unsafe {{
                 {"".join(binds)}
                 sqlite3_step(stmt);
                 sqlite3_finalize(stmt);
             }}
-            let created = format!("{fmt}", {", ".join(fmt_args)});
-            return respond(&mut stream, 201, "application/json", &created);
+            {"let created = format!(\"" + fmt + "\", " + ", ".join(fmt_args) + ");" if port is None else ""}
+            return respond(&mut stream, 201, "application/json", &{final_expr});
         }}''')
     return "\n".join(out)
 
@@ -250,7 +352,7 @@ def _main_rs(graph: Graph, model: dict) -> str:
                       f'\\"{ent["table"]}\\"({cols})");')
     return f"""// Generated by Aksir from graph {graph.hash} - do not edit.
 // Build: rustc -O -C strip=symbols main.rs -l sqlite3 -o app
-{_RUNTIME.replace("__HASH__", graph.hash)}
+{_RUNTIME.replace("__HASH__", graph.hash)}{_PORT_RUNTIME if any(port_for(graph, a) for a in graph.by_kind("api")) else ""}
 fn main() {{
     let db_path = std::env::var("AKSIR_DB").unwrap_or_else(|_| "aksir.db".into());
     let c = CString::new(db_path).unwrap();

@@ -287,7 +287,7 @@ h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.
 </head>
 <body>
 <aside class="announce" id="announce" aria-label="Announcement">
-<p><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">New: Phase 4 — edge &amp; robotics safety envelopes with deterministic simulation. Read the spec →</a></p>
+<p><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">New in v0.2.0: server-side port invocation + aksir explain provenance. Read the spec →</a></p>
 <button type="button" id="announceClose" aria-label="Close">×</button>
 </aside>
 <header class="site-header">
@@ -373,7 +373,7 @@ h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.
 <div><b>4.2 MB</b><span>native idle RAM, ~20× below the Node floor</span></div>
 <div><b>73 KB</b><span>WASM module, 1.1 MB linear memory</span></div>
 <div><b>444</b><span>characters of graph for a full shop app</span></div>
-<div><b>−49%</b><span>agent output tokens, one measured trial</span></div>
+<div><b>−15% to −69%</b><span>median total agent tokens, cold-start multi-trial, 2 models</span></div>
 </div>
 <span class="explore">Explore<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M9 5h10v10" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></span>
 </a>
@@ -396,9 +396,9 @@ h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.
 <h2>Latest from the graph</h2>
 <div class="news-grid">
 <a class="news-card" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">
-<div class="news-image ni-0">P4</div><p class="date">Phase 4 · 27 Dec 2026</p>
-<h3>Edge &amp; robotics safety envelopes</h3>
-<div class="desc">Sensors, actuators with limit envelopes, control loops with stop-distance and max-speed contracts — plus a deterministic simulator that proves the envelope holds. Not a safety certification.</div>
+<div class="news-image ni-0">v0.2</div><p class="date">v0.2.0 · 28 Dec 2026</p>
+<h3>Ports that call, provenance you can read</h3>
+<div class="desc">Handlers now invoke typed ports server-side (502 on failure, secrets never egress), and aksir explain traces every node to the patch, agent, and intent that created it.</div>
 </a>
 <a class="news-card" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">
 <div class="news-image ni-1">P3</div><p class="date">Phase 3 · 27 Dec 2026</p>
@@ -434,7 +434,7 @@ h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.
 <p>As WebAssembly the whole backend core — routing, validation, secret exclusion, store — is a 72,719-byte module using 1.1 MB of linear memory, ready for browser and edge hosts.</p>
 <span class="tag-row"><span class="tag">WebAssembly</span></span></div></a>
 <a class="story" href="#platforms"><div class="story-content"><div class="mark">Port<em>s</em></div>
-<p>Existing Laravel, React, Rust, or Python services connect through typed ports. One graph emits the OpenAPI contract, the MCP tools, and the client — no hand-synced schemas.</p>
+<p>Existing Laravel, React, Rust, or Python services connect through typed ports. Handlers invoke ports server-side; one graph also emits the OpenAPI contract, the MCP tools, and the client — no hand-synced schemas.</p>
 <span class="tag-row"><span class="tag">Interop</span></span></div></a>
 <a class="story" href="#why"><div class="story-content"><div class="mark">0<em> violations</em></div>
 <p>A 20 Hz control loop with a declared safety envelope stops at exactly 0.5 m in deterministic simulation, 200 steps, zero envelope violations — checked before it ever runs.</p>

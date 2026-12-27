@@ -10,7 +10,7 @@ run light on CPU, GPU, and low-memory devices.
 > Status: design phase. Nothing here is production-ready yet. Benchmarks,
 > not claims, will decide what Aksir is good at.
 
-## Install (v0.1.0 alpha)
+## Install (v0.2.0 alpha)
 
 ```sh
 pip install aksir     # PyPI: full CLI
@@ -65,7 +65,8 @@ aksir explain        # why a node exists: provenance trail per node
 - Phase 1 — IR checker: types, effects, capabilities, budgets; delta patches
 - Phase 2 — codegen TypeScript (backend + frontend) and Rust/WASM (backend),
   with public reproducible benchmarks
-- Phase 3 — interop ports: embed in existing stacks, SDK/OpenAPI/MCP output
+- Phase 3 — interop ports: embed in existing stacks, SDK/OpenAPI/MCP output,
+  server-side port invocation (v0.2.0); `aksir explain` provenance trail (v0.2.0)
 - Phase 4 — edge/robotics profile, ROS 2 adapter, safety envelopes, simulation
 
 ## License

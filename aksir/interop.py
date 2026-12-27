@@ -78,7 +78,7 @@ def openapi(graph: Graph) -> dict:
             {"content": {"application/json": {"schema": out}}} if out else {})}}
         paths.setdefault(api.props["path"], {})[api.props["method"].lower()] = op
     return {"openapi": "3.1.0",
-            "info": {"title": app.name, "version": "0.1.0",
+            "info": {"title": app.name, "version": "0.2.0",
                      "x-aksir-graph": graph.hash},
             "paths": paths,
             "components": {"schemas": {name: _schema(ent)
