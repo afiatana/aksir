@@ -1,251 +1,758 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Aksir — AI writes one graph. Aksir builds the whole system, on budget.</title>
-<meta name="description" content="Aksir is an AI-native intermediate language: agents patch one semantic graph, the compiler enforces capability, safety, and resource budgets, and codegen emits backend, frontend, native, WASM, and edge/robotics targets.">
+<meta name="description" content="Aksir is an AI-native intermediate language: agents patch one semantic graph, the compiler enforces capability, safety, and resource budgets, and codegen emits backend, frontend, and edge targets that run light.">
 <link rel="canonical" href="https://aksir.layardigital.agency/">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e14'/%3E%3Ctext x='16' y='22' font-size='17' font-family='monospace' fill='%23e8b34b' text-anchor='middle'%3EA%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='1' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='%237f52ff'/%3E%3Cstop offset='.55' stop-color='%23c811e2'/%3E%3Cstop offset='1' stop-color='%23e54857'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath fill='url(%23g)' d='M32 4 60 60H46L32 28 18 60H4Z'/%3E%3C/svg%3E">
 <style>
-:root{color-scheme:dark;--bg:#0b0e14;--bg2:#101623;--fg:#eef1f6;--mut:#9aa4b2;--acc:#e8b34b;--acc2:#7c5cff;--card:#141a29;--line:#232c42}
-*{box-sizing:border-box}html{scroll-behavior:smooth}
-body{margin:0;font:16px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
-a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
-.wrap{max-width:1120px;margin:0 auto;padding:0 20px}
-.announce{background:linear-gradient(90deg,var(--acc2),#b04fe0);color:#fff;text-align:center;padding:9px 16px;font-size:14px}
-.announce a{color:#fff;font-weight:600;text-decoration:underline}
-nav{position:sticky;top:0;z-index:10;background:rgba(11,14,20,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-nav .wrap{display:flex;align-items:center;gap:28px;height:60px}
-.logo{font:700 22px ui-monospace,monospace;color:var(--fg)}.logo span{color:var(--acc)}
-nav .links{display:flex;gap:22px;margin-left:auto}nav .links a{color:var(--mut)}nav .links a:hover{color:var(--fg);text-decoration:none}
-.btn{display:inline-block;background:var(--acc);color:#14100a;font-weight:700;padding:11px 22px;border-radius:999px}
-.btn:hover{text-decoration:none;filter:brightness(1.08)}
-.btn.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
-.hero{padding:96px 0 72px;background:radial-gradient(720px 360px at 78% -60px,rgba(124,92,255,.35),transparent 65%),radial-gradient(560px 300px at 8% 0,rgba(232,179,75,.16),transparent 60%)}
-.hero h1{font-size:clamp(38px,6vw,64px);line-height:1.08;margin:0 0 18px;max-width:820px}
-.hero h1 em{font-style:normal;color:var(--acc)}
-.hero p{font-size:19px;color:var(--mut);max-width:720px;margin:0 0 30px}
-.hero .cta{display:flex;gap:14px;flex-wrap:wrap}
-section{padding:72px 0}section.alt{background:var(--bg2)}
-h2{font-size:clamp(28px,4vw,40px);margin:0 0 12px;line-height:1.15}
-.lead{color:var(--mut);max-width:760px;margin:0 0 36px;font-size:17px}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
-.card b{color:var(--acc);display:block;margin-bottom:8px;font-size:17px}
-.card p{color:var(--mut);margin:0}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;text-align:center}
-.stat .n{font-size:40px;font-weight:800;color:var(--acc)}
-.stat .d{color:var(--mut);font-size:14px}
-pre{background:#0d1220;border:1px solid var(--line);border-radius:14px;padding:20px;overflow:auto;font:14px/1.7 ui-monospace,monospace}
-.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:0}
-.tabs button{background:var(--card);color:var(--mut);border:1px solid var(--line);border-bottom:none;border-radius:10px 10px 0 0;padding:9px 18px;cursor:pointer;font:600 14px system-ui}
-.tabs button.on{color:var(--acc)}
-.tabpane{display:none}.tabpane.on{display:block}.tabpane pre{border-radius:0 14px 14px 14px;margin-top:0}
-.news{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
-.news .date{color:var(--acc2);font-size:13px;font-weight:700;letter-spacing:.04em}
-ul.tick{color:var(--mut);padding-left:20px}ul.tick li{margin:8px 0}
-footer{border-top:1px solid var(--line);padding:44px 0;color:var(--mut);font-size:14px}
-footer .wrap{display:flex;gap:24px;flex-wrap:wrap;justify-content:space-between}
-
-.term{margin-top:44px;background:#0a0d16;border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.45);text-align:left}
-.term-bar{display:flex;align-items:center;gap:8px;padding:11px 14px;background:#121828;border-bottom:1px solid var(--line)}
-.dot{width:12px;height:12px;border-radius:50%}.dot.r{background:#ff5f57}.dot.y{background:#febc2e}.dot.g{background:#28c840}
-.term-title{margin-left:8px;color:var(--mut);font:13px ui-monospace,monospace}
-.term-run{margin-left:auto;background:var(--acc);color:#14100a;border:none;font-weight:700;padding:6px 16px;border-radius:999px;cursor:pointer}
-.term-body{padding:18px;font:14px/1.75 ui-monospace,monospace;min-height:300px;white-space:pre-wrap;word-break:break-word}
-.term-body .p{color:var(--acc)}.term-body .ok{color:#3ddc84}.term-body .dim{color:var(--mut)}.term-body .err{color:#ff7b72}
-.term-input{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:12px 18px;font:14px ui-monospace,monospace}
-.term-input span{color:var(--acc)}
-.term-input input{flex:1;background:transparent;border:none;outline:none;color:var(--fg);font:inherit}
-.term-hints{padding:0 18px 14px;color:var(--mut);font-size:13px}
-.term-hints button{background:var(--card);color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:4px 12px;margin:2px;cursor:pointer;font:12px ui-monospace,monospace}
-.term-hints button:hover{color:var(--acc)}
-.cursor{display:inline-block;width:8px;height:16px;background:var(--acc);vertical-align:-2px;animation:blink 1s steps(1) infinite}
-@keyframes blink{50%{opacity:0}}
-@media(max-width:640px){nav .links{display:none}.hero{padding:56px 0 48px}section{padding:48px 0}}
+*{box-sizing:border-box}
+html,body{margin:0;min-width:320px;background:#000;color:#fff}
+body{font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;font-feature-settings:'kern','liga';-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;cursor:pointer;background:none;border:0}
+button:focus-visible,a:focus-visible{outline:2px solid #a680ff;outline-offset:2px}
+.wrap{width:1144px;max-width:calc(100% - 64px);margin:0 auto}
+h2{font-size:35px;font-weight:600;line-height:42px;margin:0 0 24px}
+.pill{display:inline-flex;align-items:center;justify-content:center;height:52px;padding:0 32px;border-radius:28px;font-size:20px;line-height:28px}
+.arrow{width:24px;height:24px;fill:currentColor;flex-shrink:0}
+.announce{position:relative;z-index:100;background:#e600ff;font-size:16px;font-weight:530;line-height:24px;text-align:center}
+.announce[hidden]{display:none}
+.announce p{margin:0 48px;padding:10px}
+.announce a:hover{text-decoration:underline}
+.announce button{position:absolute;top:6px;right:14px;width:32px;height:32px;font-size:24px;line-height:1.15;color:#fff}
+.site-header{position:relative;display:flex;align-items:center;justify-content:space-between;height:64px;padding:0 32px;background:#19191c;z-index:10}
+.brand{flex-grow:1;display:flex;align-items:flex-start;gap:8px}
+.logo{font-size:24px;font-weight:700;letter-spacing:-.5px;line-height:24px}
+.logo em{font-style:normal;background:linear-gradient(90deg,#e54857,#c811e2 55%,#7f52ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.version{font-size:13px;line-height:16px;color:rgba(255,255,255,.75)}
+.version:hover{color:#fff}
+.desktop-nav ul{display:grid;grid-auto-flow:column;gap:32px;margin:0;padding:0;list-style:none}
+.desktop-nav li{position:relative}
+.nav-item{display:flex;align-items:center;gap:4px;white-space:nowrap;color:rgba(255,255,255,.75);line-height:60px;font-size:16px;border-bottom:2px solid transparent;padding:0}
+.nav-item:hover,.nav-item.expanded{color:#fff;border-bottom-color:rgba(255,255,255,.4)}
+.nav-item svg{width:20px;height:20px;fill:currentColor}
+.desktop-nav .dropdown{position:absolute;top:100%;left:0;min-width:262px;width:max-content;list-style:none;margin:8px 0 0;padding:8px 0;background:#27282c;border:1px solid rgba(255,255,255,.2);font-size:16px;line-height:24px;white-space:nowrap;display:none;z-index:20}
+.desktop-nav li:hover .dropdown,.desktop-nav li:focus-within .dropdown{display:block}
+.dropdown a{display:block;padding:8px 16px;color:rgba(255,255,255,.75)}
+.dropdown a:hover{color:#fff;background:rgba(255,255,255,.1)}
+.get-started{display:flex;align-items:center;justify-content:center;margin-left:30px;padding:8px 24px;height:40px;border-radius:20px;background:#8473ff;color:#fff;font-size:16px;white-space:nowrap}
+.get-started:hover{background:#9384ff}
+.menu-toggle{display:none;color:rgba(255,255,255,.75)}
+.menu-toggle svg{width:24px;height:24px;fill:currentColor}
+.mobile-nav{display:none}
+.hero-section{position:relative;overflow:hidden;background:#000;padding:72px 0}
+.hero-art{position:absolute;width:1500px;height:1500px;right:50%;transform:translateX(50%);top:-820px;margin-right:-380px;pointer-events:none;border-radius:50%;background:radial-gradient(circle at 62% 62%,rgba(229,72,87,.85) 0,rgba(200,17,226,.75) 26%,rgba(127,82,255,.65) 46%,rgba(19,0,113,.35) 62%,transparent 74%)}
+.hero-section .wrap{position:relative}
+.hero{display:flex;justify-content:space-between;height:524px}
+h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.84px}
+.subtitle{font-size:39px;font-weight:300;line-height:49px;margin:16px 0;max-width:620px}
+.developer{display:flex;align-items:center;gap:8px;font-size:16px;line-height:24px;height:32px;color:rgba(255,255,255,.85)}
+.developer strong{font-size:19px;letter-spacing:-.3px;color:#fff}
+.primary{margin-top:32px;background:#7f52ff;color:#fff}
+.primary:hover{background:#916bff}
+.cards{display:flex;flex-direction:column;gap:5px;margin-bottom:64px;width:429px;flex-shrink:0}
+.card{display:flex;align-items:center;height:88px;border-radius:16px;padding:16px 24px;background:rgba(11,0,44,.3);backdrop-filter:blur(8px);font-size:16px;line-height:24px;color:rgba(255,255,255,.75)}
+.card .ic{width:48px;height:48px;margin-right:24px;opacity:.6;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:600;color:#fff}
+.card svg{margin-left:auto}
+.card:last-child{background:rgba(126,66,255,.4)}
+.card:hover{outline:1px solid #7e42ff;background:rgba(126,66,255,.4)}
+.card:hover .ic{opacity:1}
+.examples{background:#0c0c0e;border-radius:8px;min-height:544px;padding-bottom:8px;overflow:hidden;position:relative}
+.toolbar{display:flex;align-items:center;justify-content:space-between;height:52px;padding:0 12px;margin-bottom:4px}
+.tabs,.controls{display:flex;height:100%;align-items:stretch}
+.toolbar button{white-space:nowrap;display:flex;align-items:center;justify-content:center;position:relative;padding:0 12px;font-size:16px;line-height:24px;color:#fff}
+.toolbar button:hover{background:rgba(255,255,255,.08)}
+.tabs .active:after{content:'';position:absolute;bottom:0;left:0;right:0;height:2px;background:#fff}
+.controls svg{width:24px;height:24px;fill:#fff;margin-right:8px}
+.playground-btn{display:flex;align-items:center;padding:0 12px;font-size:16px;color:#fff}
+.playground-btn:hover{background:rgba(255,255,255,.08)}
+.code-editor{position:relative;height:300px}
+.code-editor pre,.code-editor textarea{position:absolute;inset:0;margin:0;padding:12px 20px;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:14px;line-height:20px;tab-size:4;white-space:pre;overflow:auto;border:0;background:transparent}
+.code-editor pre{color:#a9b7c6;scrollbar-width:none;pointer-events:none}
+.code-editor textarea{scrollbar-width:none;width:100%;height:100%;resize:none;outline:0;color:transparent;caret-color:#a9b7c6;-webkit-text-fill-color:transparent}
+.code-editor textarea::selection{background:rgba(33,66,131,.6)}
+.keyword{color:#cc7832}.string{color:#6a8759}.comment{color:#629755;font-style:italic}.number{color:#6897bb}.definition{color:#ffc66d;font-style:italic}
+.output{position:relative;min-height:120px;border-top:1px solid rgba(255,255,255,.2);padding:16px 20px;color:#a9b7c6}
+.output[hidden]{display:none}
+.output pre{font:14px/20px ui-monospace,Menlo,Consolas,monospace;margin:0;white-space:pre-wrap}
+.output button{position:absolute;right:5px;top:5px;color:#aaa;font-size:22px;padding:0;line-height:16px}
+.spinner{width:20px;height:20px;border:2px solid rgba(255,255,255,.33);border-top-color:#fff;border-radius:50%;margin-right:8px;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.outline{border:1px solid rgba(255,255,255,.3);margin-top:24px;color:#fff}
+.outline:hover{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.5)}
+.mobile-toggle{display:none!important}
+.mobile-menu{display:none}
+.effect-section{background:#000;padding-bottom:96px}
+.effect-banner{position:relative;display:block;height:320px;border:1px solid transparent;border-radius:8px;overflow:hidden;transition:border-color .3s}
+.effect-banner:hover{border-color:#fff}
+.effect-art{position:absolute;inset:0;background:linear-gradient(100deg,#000 42%,rgba(19,0,113,.9) 58%,#7f52ff 78%,#c811e2 92%,#e54857)}
+.effect-copy{position:absolute;left:32px;top:34px;max-width:520px}
+.effect-copy h2{font-size:35px;line-height:40px;font-weight:500;margin:0 0 11px}
+.effect-copy p{font-size:28.5px;line-height:36px;font-weight:200;margin:0}
+.effect-stats{position:absolute;right:32px;top:34px;display:grid;grid-template-columns:1fr 1fr;gap:20px 40px;text-align:right}
+.effect-stats b{display:block;font-size:34px;font-weight:600;line-height:38px}
+.effect-stats span{font-size:13px;color:rgba(255,255,255,.75);line-height:18px;display:block;max-width:170px;margin-left:auto}
+.explore{position:absolute;left:32px;bottom:32px;width:180px;height:52px;border-radius:30px;display:flex;align-items:center;justify-content:center;gap:20px;background:#fff;color:#19191c;font-size:20px}
+.ai-frame{padding-bottom:64px;background:#000}
+.ai-banner{overflow:hidden;padding:32px;border-radius:8px;background:radial-gradient(900px 460px at 85% -10%,rgba(200,17,226,.55),transparent 60%),radial-gradient(700px 420px at 10% 115%,rgba(127,82,255,.5),transparent 60%),#130071}
+.ai-banner h2{margin:0}
+.ai-banner p{margin:16px 0 0;font-size:20px;line-height:28px;max-width:860px}
+.actions{display:flex;align-items:flex-start;gap:16px;margin-top:96px;flex-wrap:wrap}
+.btn{position:relative;display:inline-flex;align-items:center;justify-content:center;column-gap:16px;padding:12px 32px;border-radius:26px;font-size:20px;line-height:28px;flex-shrink:0}
+.btn:before{content:'';position:absolute;inset:0;border:1px solid rgba(255,255,255,.3);border-radius:inherit;pointer-events:none}
+.btn svg{width:28px;height:28px;fill:currentColor}
+.btn.white{background:#fff;color:#19191c}
+.btn.white:hover{background:rgba(255,255,255,.8)}
+.btn.ghost{color:#fff}
+.btn.ghost:hover{background:rgba(255,255,255,.1)}
+.news-area{background:#000;border-bottom:1px solid #fff;padding-bottom:72px;overflow:hidden}
+.news-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.news-card{background:#303033;border-radius:8px;display:grid;grid-template-rows:156px 44px 48px 130px;min-width:0;color:#fff}
+.news-card:hover{outline:1px solid #fff}
+.news-image{height:156px;border-radius:8px 8px 0 0;overflow:hidden;display:flex;align-items:flex-end;padding:16px;font-size:44px;font-weight:700;letter-spacing:-1px}
+.ni-0{background:linear-gradient(135deg,#130071,#7f52ff)}
+.ni-1{background:linear-gradient(135deg,#7f52ff,#c811e2)}
+.ni-2{background:linear-gradient(135deg,#c811e2,#e54857)}
+.ni-3{background:linear-gradient(135deg,#0c0c0e,#130071)}
+.date{font-size:13px;line-height:20px;color:rgba(255,255,255,.7);margin:0;padding:16px 16px 8px}
+.news-card h3{font-size:16px;line-height:24px;font-weight:600;margin:0;padding:0 16px}
+.news-card .desc{padding:8px 16px 16px;color:rgba(255,255,255,.7);font-size:13px;line-height:20px}
+.blog-button{display:inline-flex;align-items:center;gap:16px;position:relative;margin-top:24px;padding:12px 32px;border-radius:26px;font-size:20px;line-height:28px;color:#fff}
+.blog-button:before{content:'';position:absolute;inset:0;border:1px solid rgba(255,255,255,.3);border-radius:inherit}
+.blog-button svg{width:28px;height:28px;fill:currentColor}
+.blog-button:hover{background:rgba(255,255,255,.1)}
+.action-section{background:#fff;color:#19191c;padding:95px 0 33px}
+.stories{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:24px}
+.story{display:block;height:336px;overflow:hidden;padding:16px;border:1px solid rgba(25,25,28,.2);border-radius:8px;background:#fff;color:#19191c}
+.story:hover{border-color:#19191c}
+.story-content{height:100%;display:flex;flex-direction:column}
+.story .mark{height:76px;font-size:30px;font-weight:700;letter-spacing:-.5px}
+.story .mark em{font-style:normal;color:#7f52ff}
+.story p{font-size:16px;line-height:24px;margin:0}
+.tag-row{margin-top:auto}
+.tag{display:inline-flex;align-items:center;height:24px;padding:1px 7px;border-radius:4px;background:rgba(25,25,28,.1);color:rgba(25,25,28,.7);font-size:13px;line-height:20px}
+.action-actions{display:flex;flex-wrap:wrap;margin-top:32px;padding-bottom:16px;gap:16px}
+.btn.dark{background:#19191c;color:#fff}
+.btn.dark:hover{background:rgba(25,25,28,.8)}
+.btn.light{color:#19191c}
+.btn.light:before{border-color:rgba(25,25,28,.3)}
+.btn.light:hover{background:rgba(25,25,28,.1)}
+.business-section{background:#fff;padding:47px 0 53px}
+.business-banner{position:relative;display:block;height:320px;border-radius:8px;overflow:hidden;color:#fff;background:radial-gradient(800px 400px at 90% 0,rgba(229,72,87,.8),transparent 55%),linear-gradient(100deg,#130071,#7f52ff 60%,#c811e2)}
+.business-banner:hover{outline:1px solid #19191c}
+.business-copy{position:absolute;left:32px;top:34px;max-width:560px}
+.business-copy h2{font-size:35px;line-height:40px;font-weight:500;margin:0 0 11px}
+.business-copy p{font-size:28.5px;line-height:36px;font-weight:200;margin:0}
+.share-section{background:#fff;color:#19191c;padding:43px 0 50px}
+.share-layout{display:flex;align-items:stretch}
+.share-copy{flex:1 1 0;max-width:520px;margin-right:68px}
+.share-copy p{margin:24px 0 48px;font-size:16px;line-height:24px}
+.share-media{flex:1 1 0;display:flex;align-items:center;justify-content:center}
+.diagram{width:456px;max-width:100%}
+.diagram .node{border:1.5px solid #19191c;border-radius:8px;padding:14px 18px;text-align:center;font-weight:600;background:#fff}
+.diagram .node.core{background:#19191c;color:#fff}
+.diagram .row{display:flex;gap:8px;margin-top:8px}
+.diagram .row .node{flex:1;font-size:14px;padding:12px 6px}
+.diagram .link{width:1.5px;height:22px;background:#19191c;margin:0 auto}
+.community-section{background:#fff;color:#19191c;padding:46px 0 48px}
+.community-row{display:flex;align-items:stretch}
+.community-content{flex:1 1 0;max-width:520px;margin-right:68px}
+.community-content p{font-size:16px;line-height:24px;margin:24px 0 48px}
+.community-media{flex:1 1 0;display:flex;align-items:center;justify-content:center}
+.video-player{position:relative;max-width:556px;width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:radial-gradient(600px 320px at 80% 0,rgba(200,17,226,.75),transparent 60%),linear-gradient(120deg,#000,#130071 65%,#7f52ff);display:block}
+.video-player .vp-label{position:absolute;left:24px;bottom:20px;color:#fff;font-size:20px;line-height:28px;max-width:70%}
+.play-button{position:absolute;left:calc(50% - 24px);top:calc(50% - 24px);height:48px;width:48px;border-radius:50%;padding:12px;background:#19191c;display:flex}
+.play-button svg{fill:#fff;width:24px;height:24px}
+.divider{height:1px;background:rgba(25,25,28,.2);margin-top:96px}
+.foundation-section{padding:48px 0 96px;background:#fff;color:#19191c}
+.foundation{height:320px;padding:32px;border-radius:8px;background:#e8e8e8;position:relative;overflow:hidden;display:flex;flex-direction:column}
+.foundation-art{position:absolute;right:-90px;top:-90px;width:380px;height:380px;border-radius:50%;background:radial-gradient(circle,rgba(127,82,255,.55),rgba(200,17,226,.3) 55%,transparent 72%)}
+.foundation h2{position:relative;z-index:2;margin:0}
+.foundation .description{margin:8px 0 0;flex:1 1 auto;position:relative;z-index:2;font-size:16px;line-height:24px;max-width:560px}
+.foundation-bottom{display:flex;justify-content:space-between;align-items:flex-end;position:relative;z-index:2;gap:24px;flex-wrap:wrap}
+.principles{display:flex;flex-wrap:wrap;gap:8px;max-width:745px}
+.principles span{border:1px solid rgba(25,25,28,.35);border-radius:999px;padding:6px 14px;font-size:14px;background:rgba(255,255,255,.55)}
+.start-section{padding:72px 0;color:#fff;background:linear-gradient(90deg,#e54857,#c811e2 50%,#7f52ff)}
+.start-section h2{margin:0 0 24px}
+.start-section .commands{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:15px;line-height:26px;background:rgba(0,0,0,.28);border-radius:8px;padding:18px 22px;margin:0 0 28px;white-space:pre-wrap;max-width:760px}
+.btn.black{background:#19191c;color:#fff}
+.btn.black:hover{background:rgba(25,25,28,.8)}
+.footer{padding:72px 0;background:#27282c;color:#fff}
+.social-area{display:flex;align-items:center}
+.social-title{font-size:16px;line-height:24px;color:rgba(255,255,255,.7);margin-right:8px}
+.social-list{display:grid;grid-auto-flow:column;grid-auto-columns:52px}
+.social-link{width:52px;height:52px;padding:12px;border-radius:26px;display:flex;align-items:center;justify-content:center;color:#fff}
+.social-link svg{width:28px;height:28px;fill:currentColor}
+.social-link:hover{background:rgba(255,255,255,.1)}
+.footer nav ul{display:flex;flex-wrap:wrap;padding:0;margin:0;list-style:none}
+.footer nav li{font-size:16px;line-height:24px;position:relative;margin:12px 12px 0 0;padding-right:12px}
+.footer nav li:not(:last-child):after{content:'';position:absolute;right:0;top:0;width:1px;height:24px;background:rgba(255,255,255,.2)}
+.footer nav a{border-bottom:1px solid transparent}
+.footer nav a:hover{border-bottom-color:#fff}
+.footer .brand{display:block;margin-top:72px;font-size:30px;font-weight:700;letter-spacing:-.5px}
+.credits{margin-top:8px;font-size:13px;line-height:20px;color:rgba(255,255,255,.85)}
+.credits a{border-bottom:1px solid rgba(255,255,255,.4)}
+.credits a:hover{border-bottom-color:#fff}
+@media(max-width:1190px){
+ .wrap{width:952px}
+ h1{font-size:120px;line-height:120px}
+ .subtitle{font-size:29px;line-height:40px}
+ .effect-stats{display:none}
+ .news-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .news-card:nth-child(n+4){display:none}
+ .story{height:384px}
+ .share-layout,.community-row{flex-direction:column-reverse}
+ .share-copy,.community-content{max-width:760px;margin:72px 0 0}
+ .share-media,.community-media{justify-content:flex-start}
+ .share-copy p,.community-content p{margin:24px 0}
+}
+@media(max-width:1130px){
+ .site-header{height:52px;padding:0 0 0 16px}
+ .desktop-nav{display:none}
+ .menu-toggle{display:flex;align-items:center;justify-content:center;width:52px;height:52px}
+ .get-started{margin-left:8px;margin-right:8px}
+ .mobile-nav{display:none;position:absolute;top:52px;left:0;right:0;background:#27282c;padding:8px 0;z-index:30}
+ .mobile-nav.open{display:block}
+ .mobile-nav a{display:block;color:rgba(255,255,255,.75);padding:14px 16px;font-size:19px;line-height:28px}
+ .mobile-nav a:hover{background:rgba(255,255,255,.1);color:#fff}
+}
+@media(max-width:1000px){
+ .wrap{width:760px}
+ .cards{width:328px}
+ .subtitle{font-size:26px}
+ .code-editor{height:360px}
+ .playground-btn{display:none!important}
+ .stories{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .story{height:336px}
+ .actions{flex-direction:column;align-items:stretch;width:fit-content}
+}
+@media(max-width:808px){
+ .wrap{width:568px;max-width:calc(100% - 48px)}
+ .hero-section{padding:48px 0}
+ .hero{display:block;height:auto}
+ .cards{margin-top:72px;margin-bottom:64px;width:100%}
+ h1{font-size:100px;line-height:110px}
+ .subtitle{line-height:36px}
+ .tabs{display:none}
+ .toolbar .mobile-toggle{display:flex!important}
+ .mobile-menu{display:flex;position:absolute;z-index:4;background:#19191c;padding:16px;left:0;right:0;top:52px;flex-direction:column}
+ .mobile-menu[hidden]{display:none}
+ .mobile-menu button{padding:14px;justify-content:flex-start;color:#fff;text-align:left;font-size:16px}
+ .mobile-menu .mm-head{display:flex;justify-content:space-between;align-items:center;color:rgba(255,255,255,.7);font-size:13px;text-transform:uppercase}
+ .examples{min-height:480px}
+ h2{font-size:32px;line-height:38px}
+ .pill{font-size:18px}
+ .news-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .news-card:nth-child(4){display:grid}
+ .foundation{height:auto;min-height:320px}
+ .footer{padding:48px 0}
+ .social-area{display:block}
+ .footer nav ul{margin-top:24px;padding:24px 0;border-top:1px solid rgba(255,255,255,.2);border-bottom:1px solid rgba(255,255,255,.2);display:grid;grid-template-columns:1fr 1fr;gap:24px}
+ .footer nav li{padding:0;margin:0}
+ .footer nav li:not(:last-child):after{display:none}
+ .footer .brand{margin-top:24px}
+ .divider{margin-top:48px}
+}
+@media(max-width:640px){
+ .wrap{width:424px;max-width:calc(100% - 32px)}
+ h1{font-size:76px;line-height:84px}
+ .subtitle{font-size:22px;line-height:32px}
+ .news-grid{display:flex;flex-direction:column}
+ .news-card{display:block}
+ .news-card:nth-child(n+4){display:none}
+ .news-card:not(:first-child) .news-image{display:none}
+ .action-section{padding:64px 0 48px}
+ .stories{grid-template-columns:1fr}
+ .story{height:264px}
+ .ai-banner{padding:24px}
+ .ai-banner p{font-size:16px;line-height:24px}
+ .actions{margin-top:72px;width:auto}
+ .btn{font-size:16px;line-height:24px;padding:8px 24px}
+ .effect-banner,.business-banner{height:400px}
+ .effect-copy p,.business-copy p{font-size:22px;line-height:30px}
+ .share-copy h2,.community-content h2{font-size:28px;line-height:32px}
+ .divider{display:none}
+}
+@media(max-width:472px){
+ .wrap{width:312px}
+ .footer{padding:24px 0 48px}
+ .footer nav ul{grid-template-columns:1fr}
+ .social-list{grid-template-columns:repeat(3,52px);grid-auto-flow:row}
+ .story{height:312px}
+}
 </style>
 </head>
 <body>
-<div class="announce">Phase 4 is in: edge &amp; robotics safety envelopes with digital-twin simulation. <a href="https://github.com/afiatana/aksir">Read the spec</a></div>
-<nav><div class="wrap">
-<a class="logo" href="#">aksir<span>.</span></a>
-<div class="links">
-<a href="#why">Why Aksir</a><a href="#ai">For agents</a><a href="#action">In action</a>
-<a href="#platforms">Platforms</a><a href="#community">Community</a>
-<a class="btn" href="https://github.com/afiatana/aksir" style="padding:7px 16px">GitHub</a>
-</div></div></nav>
-
-<header class="hero"><div class="wrap">
-<h1>AI writes one graph. Aksir builds the whole system, <em>on budget.</em></h1>
-<p>An AI-native intermediate language for agents. Your agent patches one canonical
-semantic graph; the compiler enforces capability, safety, and resource-budget
-contracts; codegen emits backend, frontend, native, WASM, and edge targets —
-beside the stack you already run.</p>
-<div class="cta">
-<a class="btn" href="#start">Start with Aksir</a>
-<a class="btn ghost" href="https://github.com/afiatana/aksir/blob/main/docs/graph-ir-spec.md">Read the Graph IR spec</a>
+<aside class="announce" id="announce" aria-label="Announcement">
+<p><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">New: Phase 4 — edge &amp; robotics safety envelopes with deterministic simulation. Read the spec →</a></p>
+<button type="button" id="announceClose" aria-label="Close">×</button>
+</aside>
+<header class="site-header">
+<div class="brand"><a class="logo" href="#" aria-label="Aksir home">Aks<em>ir</em></a><a class="version" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">v0.1 design phase</a></div>
+<nav class="desktop-nav" aria-label="Site navigation"><ul>
+<li><button class="nav-item" aria-haspopup="true">Targets <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.7 8.3a1 1 0 0 0-1.4 0L12 13.6 6.7 8.3A1 1 0 0 0 5.3 9.7l6 6a1 1 0 0 0 1.4 0l6-6a1 1 0 0 0 0-1.4z"/></svg></button>
+<ul class="dropdown">
+<li><a href="#why">TypeScript backend + frontend</a></li>
+<li><a href="#why">Native Rust binary</a></li>
+<li><a href="#why">WebAssembly module</a></li>
+<li><a href="#platforms">Edge &amp; robotics</a></li>
+</ul></li>
+<li><button class="nav-item" aria-haspopup="true">Docs <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.7 8.3a1 1 0 0 0-1.4 0L12 13.6 6.7 8.3A1 1 0 0 0 5.3 9.7l6 6a1 1 0 0 0 1.4 0l6-6a1 1 0 0 0 0-1.4z"/></svg></button>
+<ul class="dropdown">
+<li><a href="https://github.com/afiatana/aksir/blob/main/docs/graph-ir-spec.md" target="_blank" rel="noopener noreferrer">Graph IR specification</a></li>
+<li><a href="https://github.com/afiatana/aksir/blob/main/docs/first-test.md" target="_blank" rel="noopener noreferrer">First-test gate</a></li>
+<li><a href="https://github.com/afiatana/aksir/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener noreferrer">Benchmarks</a></li>
+</ul></li>
+<li><a class="nav-item" href="#latest">Latest</a></li>
+<li><a class="nav-item" href="#community">Community</a></li>
+<li><a class="nav-item" href="#governance">Governance</a></li>
+</ul></nav>
+<a class="get-started" href="#start">Get started</a>
+<button class="menu-toggle" id="menuToggle" aria-label="Open the navigation" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/></svg></button>
+<nav class="mobile-nav" id="mobileNav" aria-label="Site navigation">
+<a href="#why">Why Aksir?</a><a href="#latest">Latest</a><a href="#action">Aksir in action</a><a href="#platforms">Platforms</a><a href="#community">Community</a><a href="#governance">Governance</a><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">GitHub</a>
+</nav>
+</header>
+<section class="hero-section">
+<div class="hero-art" aria-hidden="true"></div>
+<div class="wrap">
+<div class="hero">
+<div>
+<h1>Aksir</h1>
+<p class="subtitle">AI writes one graph. Aksir builds the whole system, on budget.</p>
+<div class="developer">Developed by <strong>Layar Digital</strong></div>
+<a class="primary pill" href="#start">Get started</a>
 </div>
-</div></header>
+<nav class="cards" aria-label="Targets">
+<a class="card" href="#why"><span class="ic">{ }</span><span>Backend + frontend</span><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.3 18.9a1.5 1.5 0 0 1-2.1-2.1L16.4 13.5H4a1.5 1.5 0 1 1 0-3h12.4l-3.2-3.2a1.5 1.5 0 1 1 2.1-2.1l5.8 5.8a1.5 1.5 0 0 1 0 2.1z"/></svg></a>
+<a class="card" href="#why"><span class="ic">Rs</span><span>Native binary</span><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.3 18.9a1.5 1.5 0 0 1-2.1-2.1L16.4 13.5H4a1.5 1.5 0 1 1 0-3h12.4l-3.2-3.2a1.5 1.5 0 1 1 2.1-2.1l5.8 5.8a1.5 1.5 0 0 1 0 2.1z"/></svg></a>
+<a class="card" href="#why"><span class="ic">Wa</span><span>WebAssembly</span><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.3 18.9a1.5 1.5 0 0 1-2.1-2.1L16.4 13.5H4a1.5 1.5 0 1 1 0-3h12.4l-3.2-3.2a1.5 1.5 0 1 1 2.1-2.1l5.8 5.8a1.5 1.5 0 0 1 0 2.1z"/></svg></a>
+<a class="card" href="#platforms"><span class="ic">⌁</span><span>Interop ports</span><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.3 18.9a1.5 1.5 0 0 1-2.1-2.1L16.4 13.5H4a1.5 1.5 0 1 1 0-3h12.4l-3.2-3.2a1.5 1.5 0 1 1 2.1-2.1l5.8 5.8a1.5 1.5 0 0 1 0 2.1z"/></svg></a>
+<a class="card" href="#why"><span class="ic">◎</span><span>Edge &amp; robotics</span><svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.3 18.9a1.5 1.5 0 0 1-2.1-2.1L16.4 13.5H4a1.5 1.5 0 1 1 0-3h12.4l-3.2-3.2a1.5 1.5 0 1 1 2.1-2.1l5.8 5.8a1.5 1.5 0 0 1 0 2.1z"/></svg></a>
+</nav>
+</div>
+<h2 id="why">Why Aksir?</h2>
+<div class="examples">
+<div class="toolbar">
+<div class="tabs" role="tablist" id="tabs"></div>
+<button class="mobile-toggle" id="mobileToggle"><span id="mobileToggleLabel">Web app</span>&nbsp;⌄</button>
+<div class="mobile-menu" id="mobileMenu" hidden>
+<div class="mm-head"><span>Code examples</span><button id="mobileMenuClose" aria-label="Close">×</button></div>
+<div id="mobileMenuItems"></div>
+</div>
+<div class="controls">
+<a class="playground-btn" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.9 8.1a1.5 1.5 0 0 1 2.1-2.1l5 5a1.5 1.5 0 0 1 0 2.1l-5 5a1.5 1.5 0 0 1-2.1-2.1L18.9 12zM9.1 16a1.5 1.5 0 0 1-2.1 2.1l-5-5a1.5 1.5 0 0 1 0-2.1l5-5a1.5 1.5 0 1 1 2.1 2.1L5.1 12z"/></svg>Open on GitHub</a>
+<button id="runBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.7 9.9c1.5 1 1.5 3.2 0 4.2L7.8 21.6C6.2 22.6 4 21.4 4 19.5V4.5C4 2.6 6.2 1.4 7.8 2.4z"/></svg>Run</button>
+</div>
+</div>
+<div class="code-editor">
+<pre id="highlight" aria-hidden="true"></pre>
+<textarea id="editor" aria-label="Aksir code example" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+</div>
+<div class="output" id="output" hidden>
+<button id="outputClose" aria-label="Close output">×</button>
+<pre id="outputText"></pre>
+</div>
+</div>
+<a class="outline pill" href="#start">Get started</a>
+</div>
+</section>
 
-<section id="why"><div class="wrap">
+<section class="effect-section">
+<div class="wrap">
+<a class="effect-banner" href="https://github.com/afiatana/aksir/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener noreferrer" aria-label="The Aksir effect — Explore the benchmarks">
+<div class="effect-art" aria-hidden="true"></div>
+<div class="effect-copy">
 <h2>The Aksir effect</h2>
-<p class="lead">Measured on the same shop app, same machine, published with rerunnable
-scripts. Aksir does not win every axis — and says so in its own benchmark file.</p>
-<div class="stats">
-<div class="stat"><div class="n">4.2 MB</div><div class="d">native idle RAM, vs ~82 MB Node floor</div></div>
-<div class="stat"><div class="n">73 KB</div><div class="d">WASM module, 1.1 MB linear memory</div></div>
-<div class="stat"><div class="n">444</div><div class="d">characters of .aks for a whole app</div></div>
-<div class="stat"><div class="n">−49%</div><div class="d">agent output tokens vs hand-written TS, one measured trial</div></div>
-<div class="stat"><div class="n">25</div><div class="d">tests green across checker, codegen, ports, robotics</div></div>
+<p>Write one graph. Ship every target. Stay on budget.</p>
 </div>
-</div></section>
-
-<section id="ai" class="alt"><div class="wrap">
-<h2>Built for the agent era</h2>
-<p class="lead">Humans review contracts. Agents write the graph.</p>
-<div class="grid">
-<div class="card"><b>Budgets as types</b><p>CPU-ms, RAM-MB, latency, and token cost declared per node, composed along call paths, rejected at compile time when exceeded — with the busting path named.</p></div>
-<div class="card"><b>Delta patches with provenance</b><p>Agents patch single nodes against the graph hash. Stale patches fail atomically; every patch carries agent, intent, and token count.</p></div>
-<div class="card"><b>Secrets cannot leak</b><p>Secret/pii fields are excluded from API, UI, OpenAPI, MCP tools, and interop egress by construction — and the checker rejects graphs that try.</p></div>
-<div class="card"><b>Diagnostics agents can act on</b><p><code>aksir check --json</code> returns stable codes, the node, the violated rule, and a suggested repair. Built for repair loops, not log files.</p></div>
+<div class="effect-stats" aria-hidden="true">
+<div><b>4.2 MB</b><span>native idle RAM, ~20× below the Node floor</span></div>
+<div><b>73 KB</b><span>WASM module, 1.1 MB linear memory</span></div>
+<div><b>444</b><span>characters of graph for a full shop app</span></div>
+<div><b>−49%</b><span>agent output tokens, one measured trial</span></div>
 </div>
-</div></section>
+<span class="explore">Explore<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M9 5h10v10" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></span>
+</a>
+</div>
+</section>
 
-<section><div class="wrap">
+<div class="ai-frame"><div class="wrap">
+<section class="ai-banner" aria-labelledby="ai-title">
+<h2 id="ai-title">Aksir, built for the agent era</h2>
+<p>Agents do not write files in Aksir — they patch one canonical semantic graph with stable IDs and provenance. The compiler enforces capability, safety, and resource budgets before any code is generated, so a patch that leaks a secret to the UI or busts the RAM budget simply does not compile.</p>
+<div class="actions">
+<a class="btn white" href="https://github.com/afiatana/aksir/blob/main/docs/graph-ir-spec.md" target="_blank" rel="noopener noreferrer"><span>Read the Graph IR spec</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.2a1.5 1.5 0 1 1-3 0V9.6L7.1 19a1.5 1.5 0 0 1-2.1-2.1l9.4-9.4H9.8a1.5 1.5 0 1 1 0-3h8.2A1.5 1.5 0 0 1 19.5 6z"/></svg></a>
+<a class="btn ghost" href="https://github.com/afiatana/aksir/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener noreferrer"><span>See the public benchmarks</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.2a1.5 1.5 0 1 1-3 0V9.6L7.1 19a1.5 1.5 0 0 1-2.1-2.1l9.4-9.4H9.8a1.5 1.5 0 1 1 0-3h8.2A1.5 1.5 0 0 1 19.5 6z"/></svg></a>
+</div>
+</section>
+</div></div>
+
+<section class="news-area" id="latest">
+<div class="wrap">
 <h2>Latest from the graph</h2>
-<p class="lead">Design phase, moving in public.</p>
-<div class="news">
-<div class="card"><div class="date">PHASE 4</div><b>Edge &amp; robotics profile</b><p>Sensor, actuator, and control-loop nodes with safety envelopes, period budgets, and deterministic simulation. Unbounded actuation is rejected by the checker.</p></div>
-<div class="card"><div class="date">PHASE 3</div><b>Interop ports</b><p>Typed egress contracts to existing systems. Every build emits OpenAPI, MCP tool definitions, and a typed client from the same graph.</p></div>
-<div class="card"><div class="date">PHASE 2</div><b>Three measured targets</b><p>TypeScript, native Rust, and WASM from one 444-character graph, with an honest public benchmark — including the axes Aksir loses.</p></div>
+<div class="news-grid">
+<a class="news-card" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">
+<div class="news-image ni-0">P4</div><p class="date">Phase 4 · 27 Dec 2026</p>
+<h3>Edge &amp; robotics safety envelopes</h3>
+<div class="desc">Sensors, actuators with limit envelopes, control loops with stop-distance and max-speed contracts — plus a deterministic simulator that proves the envelope holds. Not a safety certification.</div>
+</a>
+<a class="news-card" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">
+<div class="news-image ni-1">P3</div><p class="date">Phase 3 · 27 Dec 2026</p>
+<h3>Interop ports beside your stack</h3>
+<div class="desc">Typed ports emit OpenAPI 3.1, MCP tool definitions, and a typed client from the same graph — secrets excluded from all three, verified by tests.</div>
+</a>
+<a class="news-card" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">
+<div class="news-image ni-2">P2</div><p class="date">Phase 2 · 27 Dec 2026</p>
+<h3>Three targets, public benchmarks</h3>
+<div class="desc">TypeScript, native Rust, and WebAssembly from one graph. Losses published next to wins, including the Node memory floor we cannot beat.</div>
+</a>
+<a class="news-card" href="https://github.com/afiatana/aksir/blob/main/docs/first-test.md" target="_blank" rel="noopener noreferrer">
+<div class="news-image ni-3">4/4</div><p class="date">First-test gate · 27 Dec 2026</p>
+<h3>The gate passed, honestly</h3>
+<div class="desc">One graph, whole system; checker bites on budget, capability, and secret flow; delta patches stay local; real agent tokens measured.</div>
+</a>
 </div>
-</div></section>
+<a class="blog-button" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">Aksir on GitHub<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.2a1.5 1.5 0 1 1-3 0V9.6L7.1 19a1.5 1.5 0 0 1-2.1-2.1l9.4-9.4H9.8a1.5 1.5 0 1 1 0-3h8.2A1.5 1.5 0 0 1 19.5 6z"/></svg></a>
+</div>
+</section>
 
-<section id="action" class="alt"><div class="wrap">
+<section class="action-section" id="action">
+<div class="wrap">
 <h2>Aksir in action</h2>
-<p class="lead">One graph for the shop, the payment port, and the rover.</p>
-<div class="tabs">
-<button class="on" data-t="t1">Web app</button>
-<button data-t="t2">Interop port</button>
-<button data-t="t3">Robotics</button>
+<div class="stories">
+<a class="story" href="#why"><div class="story-content"><div class="mark">Shop<em>.</em>aks</div>
+<p>A 444-character graph — one entity, two APIs, one page — builds a working backend and frontend. The secret <em>cost</em> field never reaches the API, the UI, or the OpenAPI document.</p>
+<span class="tag-row"><span class="tag">Web app</span></span></div></a>
+<a class="story" href="#why"><div class="story-content"><div class="mark">4.2<em> MB</em></div>
+<p>The same graph compiled to a zero-crate native Rust binary idles at 4.2 MB of RAM and answers in about 0.41 ms — roughly twenty times lighter than a Node runtime floor.</p>
+<span class="tag-row"><span class="tag">Native target</span></span></div></a>
+<a class="story" href="#why"><div class="story-content"><div class="mark">73<em> KB</em></div>
+<p>As WebAssembly the whole backend core — routing, validation, secret exclusion, store — is a 72,719-byte module using 1.1 MB of linear memory, ready for browser and edge hosts.</p>
+<span class="tag-row"><span class="tag">WebAssembly</span></span></div></a>
+<a class="story" href="#platforms"><div class="story-content"><div class="mark">Port<em>s</em></div>
+<p>Existing Laravel, React, Rust, or Python services connect through typed ports. One graph emits the OpenAPI contract, the MCP tools, and the client — no hand-synced schemas.</p>
+<span class="tag-row"><span class="tag">Interop</span></span></div></a>
+<a class="story" href="#why"><div class="story-content"><div class="mark">0<em> violations</em></div>
+<p>A 20 Hz control loop with a declared safety envelope stops at exactly 0.5 m in deterministic simulation, 200 steps, zero envelope violations — checked before it ever runs.</p>
+<span class="tag-row"><span class="tag">Robotics envelope</span></span></div></a>
+<a class="story" href="#why"><div class="story-content"><div class="mark">−49<em>%</em></div>
+<p>In one measured trial, an agent built the shop app with about half the output tokens through Aksir versus hand-written TypeScript. Single trial — we publish the caveats with the number.</p>
+<span class="tag-row"><span class="tag">Agent tokens</span></span></div></a>
 </div>
-<div class="tabpane on" id="t1"><pre>aksir 1
-app shop budget { ram: 128mb, cpu: 50ms/req }
-entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
-api listProducts GET /products -&gt; [Product] cap { db.read } budget { cpu: 10ms/req }
-api createProduct POST /products &lt;- Product -&gt; Product cap { db.write } budget { cpu: 15ms/req }
-ui productsPage /products list Product fields { name, price } form createProduct cap { api.read, api.write }</pre></div>
-<div class="tabpane" id="t2"><pre>port chargePayment POST https://payments.example.com/charge
-  &lt;- Receipt -&gt; Receipt cap { net.egress } budget { cpu: 20ms/req }
-api checkout POST /checkout &lt;- Product -&gt; Receipt uses chargePayment
-  cap { db.write, net.egress } budget { cpu: 15ms/req }
-# secret fields in the port input are rejected: AKS-FLOW-002</pre></div>
-<div class="tabpane" id="t3"><pre>sensor lidar range_m float cap { device.read } budget { cpu: 2ms/req }
-actuator motor speed float cap { device.actuate } limit { speed: -1..1 }
-control-loop drive 20hz reads lidar writes motor
-  safety { stop_distance_m: 0.5, max_speed: 0.8 } budget { cpu: 5ms/req }
-# aksir simulate: stops at 0.5 m, 0 envelope violations</pre></div>
-</div></section>
+<div class="action-actions">
+<a class="btn dark" href="https://github.com/afiatana/aksir/blob/main/benchmarks/RESULTS.md" target="_blank" rel="noopener noreferrer">See all benchmarks</a>
+<a class="btn light" href="https://github.com/afiatana/aksir/blob/main/docs/first-test.md" target="_blank" rel="noopener noreferrer">First-test gate</a>
+</div>
+</div>
+</section>
 
-<section><div class="wrap">
+<section class="business-section">
+<div class="wrap">
+<a class="business-banner" href="#governance" aria-label="Aksir for teams — budgets and capabilities enforced by the compiler">
+<div class="business-copy">
 <h2>Aksir for teams</h2>
-<p class="lead">Adopt beside Laravel, React, Rust, or Python — not instead of them.</p>
-<div class="grid">
-<div class="card"><b>Typed boundaries</b><p>Ports are the only way out. Egress is explicit, budgeted, and secret-free, so reviews focus on contracts instead of generated code.</p></div>
-<div class="card"><b>Deterministic builds</b><p>Canonical serialization means the same graph always produces byte-identical form and the same hash. Generated files carry that hash.</p></div>
-<div class="card"><b>Honest benchmarks</b><p>Every claim ships with a rerunnable script. Hiding a losing axis is disqualifying — that rule is in the repo.</p></div>
+<p>Let agents ship more without expanding what they are allowed to touch.</p>
 </div>
-</div></section>
-
-<section id="platforms" class="alt"><div class="wrap">
-<h2>One graph, every platform</h2>
-<p class="lead">The graph is the source of truth. Targets are projections.</p>
-<div class="grid">
-<div class="card"><b>Web</b><p>TypeScript API + SQLite + frontend, 3,078-byte artifact — smaller than the hand-written baseline.</p></div>
-<div class="card"><b>Native</b><p>Single-file Rust, zero crates, 462 KB binary, 4.2 MB idle RAM for low-memory devices.</p></div>
-<div class="card"><b>WASM</b><p>73 KB module for browsers, edge runtimes, and embedded hosts. No Node floor.</p></div>
-<div class="card"><b>Edge &amp; robotics</b><p>Safety envelopes and period budgets checked statically, exercised in simulation before hardware.</p></div>
+<span class="explore">Explore<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M9 5h10v10" fill="none" stroke="currentColor" stroke-width="2.2"/></svg></span>
+</a>
 </div>
-</div></section>
+</section>
 
-<section id="community"><div class="wrap">
-<h2>Open by default</h2>
-<p class="lead">Apache-2.0 from the first commit. Contributions are spec reviews,
-counterexamples, benchmarks, and small prototypes — claims need reproducible evidence.</p>
-<ul class="tick">
-<li>AI-generated contributions welcome, with model/tool disclosure and human verification stated.</li>
-<li>Design changes go through an RFC issue first; decisions are recorded in the repo.</li>
-<li>No “stable” release until claims are covered by public, reproducible benchmarks.</li>
-</ul>
-</div></section>
+<section class="share-section" id="platforms">
+<div class="wrap share-layout">
+<div class="share-copy">
+<h2>One graph, every platform — beside the stack you already run</h2>
+<p>Aksir does not ask you to rewrite. The graph is the source of truth; codegen emits a TypeScript service, a native binary, or a WebAssembly module, and typed ports keep your existing backend, frontend, and device code connected through contracts the compiler checks.</p>
+<a class="btn dark" href="https://github.com/afiatana/aksir/blob/main/docs/graph-ir-spec.md" target="_blank" rel="noopener noreferrer">Learn about the Graph IR</a>
+</div>
+<div class="share-media" aria-hidden="true">
+<div class="diagram">
+<div class="node core">one .aks graph</div>
+<div class="link"></div>
+<div class="row"><div class="node">checker<br>caps · budgets</div><div class="node">delta patches<br>provenance</div></div>
+<div class="link"></div>
+<div class="row"><div class="node">TypeScript</div><div class="node">Native</div><div class="node">WASM</div><div class="node">Edge</div></div>
+<div class="row"><div class="node">OpenAPI</div><div class="node">MCP tools</div><div class="node">Typed client</div></div>
+</div>
+</div>
+</div>
+</section>
 
-<section class="alt"><div class="wrap">
+<section class="community-section" id="community">
+<div class="wrap">
+<div class="community-row">
+<div class="community-content">
+<h2>Open by default, honest by design</h2>
+<p>Aksir is Apache-2.0 and developed in public. Design-phase contributions are spec reviews, counterexamples, benchmarks, and small prototypes — every claim needs reproducible evidence, and AI-generated contributions disclose their model and what a human verified.</p>
+<a class="btn dark" href="https://github.com/afiatana/aksir/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">Join the community</a>
+</div>
+<div class="community-media">
+<a class="video-player" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer" aria-label="Aksir repository on GitHub">
+<span class="play-button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12 8 4v16z"/></svg></span>
+<span class="vp-label">25 tests green · zero dependencies · design phase, not production</span>
+</a>
+</div>
+</div>
+<div class="divider"></div>
+</div>
+</section>
+
+<section class="foundation-section" id="governance">
+<div class="wrap">
+<div class="foundation">
+<div class="foundation-art" aria-hidden="true"></div>
 <h2>Governance</h2>
-<p class="lead">Aksir is maintained by Layar Digital. The name and logo are not licensed
-by the code license; divergent forks rename. Trademark filing and package
-releases follow the first public release.</p>
-</div></section>
+<p class="description">Aksir is maintained by Layar Digital with final authority over name, trademark, license, and roadmap. No “stable” release until every claim is covered by public, reproducible benchmarks and tests. The Aksir name and logo are not licensed by the code license; divergent forks rename.</p>
+<div class="foundation-bottom">
+<div class="principles">
+<span>Apache-2.0</span><span>RFC before design changes</span><span>Evidence or it didn't happen</span><span>AI contributions disclosed</span><span>No AGI claims</span><span>No safety claims before audit</span>
+</div>
+<a class="btn dark" href="https://github.com/afiatana/aksir/blob/main/GOVERNANCE.md" target="_blank" rel="noopener noreferrer">Learn more<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.2a1.5 1.5 0 1 1-3 0V9.6L7.1 19a1.5 1.5 0 0 1-2.1-2.1l9.4-9.4H9.8a1.5 1.5 0 1 1 0-3h8.2A1.5 1.5 0 0 1 19.5 6z"/></svg></a>
+</div>
+</div>
+</div>
+</section>
 
-<section id="start"><div class="wrap">
-<h2>Start using Aksir</h2>
-<p class="lead">Clone the repo, check a graph, build all three targets.</p>
-<pre>git clone https://github.com/afiatana/aksir
+<section class="start-section" id="start">
+<div class="wrap">
+<h2>Start using Aksir today!</h2>
+<pre class="commands">git clone https://github.com/afiatana/aksir
 cd aksir
 python3 -m aksir check examples/shop.aks --json
 python3 -m aksir build examples/shop.aks --out dist
-python3 -m aksir build examples/shop.aks --target rust --out dist-rust
-python3 -m aksir build examples/shop.aks --target wasm --out dist-wasm
+python3 -m aksir build examples/shop.aks --target rust
+python3 -m aksir build examples/shop.aks --target wasm
 python3 -m aksir simulate examples/robot.aks --json</pre>
-<p><a class="btn" href="https://github.com/afiatana/aksir">Get Aksir on GitHub</a></p>
-</div></section>
+<a class="btn black" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer"><span>Get started</span></a>
+</div>
+</section>
 
-<footer><div class="wrap">
-<div>aksir. — a Layar Digital open-source project. Apache-2.0.</div>
-<div>Status: design phase · not production · no robotics safety certification</div>
-</div></footer>
+<footer class="footer">
+<div class="wrap">
+<div class="social-area">
+<div class="social-title">Stay in touch:</div>
+<div class="social-list">
+<a class="social-link" href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer" title="GitHub" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.3-3.4-1.3-.4-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.2-4.6-1.1-4.6-4.9 0-1.1.4-2 1-2.7-.1-.2-.4-1.2.1-2.6 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.6.6.7 1 1.6 1 2.7 0 3.8-2.4 4.7-4.6 4.9.4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2z"/></svg></a>
+<a class="social-link" href="https://layardigital.agency" target="_blank" rel="noopener noreferrer" title="Layar Digital" aria-label="Layar Digital"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm7 6h-3a15.6 15.6 0 0 0-1.3-3.4A8 8 0 0 1 19 8zM12 4a14 14 0 0 1 1.9 4h-3.8A14 14 0 0 1 12 4zM4.3 14a8.2 8.2 0 0 1 0-4h3.4a16.5 16.5 0 0 0 0 4H4.3zm.7 2h3a15.6 15.6 0 0 0 1.3 3.4A8 8 0 0 1 5 16zm3-8H5a8 8 0 0 1 4.3-3.4A15.6 15.6 0 0 0 8 8zm4 12a14 14 0 0 1-1.9-4h3.8A14 14 0 0 1 12 20zm2.3-6H9.7a14.4 14.4 0 0 1 0-4h4.6a14.4 14.4 0 0 1 0 4zm.4 5.4A15.6 15.6 0 0 0 16 16h3a8 8 0 0 1-4.3 3.4zM16.3 14a16.5 16.5 0 0 0 0-4h3.4a8.2 8.2 0 0 1 0 4h-3.4z"/></svg></a>
+<a class="social-link" href="https://github.com/afiatana/aksir/issues" target="_blank" rel="noopener noreferrer" title="Issues" aria-label="Issues"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 2a7 7 0 1 1 0 14 7 7 0 0 1 0-14zm0 3a1.6 1.6 0 1 0 0 3.2A1.6 1.6 0 0 0 12 8zm-1 5h2v5h-2z"/></svg></a>
+</div>
+</div>
+<nav aria-label="Footer"><ul>
+<li><a href="#why">Why Aksir?</a></li>
+<li><a href="#latest">Latest</a></li>
+<li><a href="#action">In action</a></li>
+<li><a href="#platforms">Platforms</a></li>
+<li><a href="#community">Community</a></li>
+<li><a href="#governance">Governance</a></li>
+<li><a href="https://github.com/afiatana/aksir/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a></li>
+<li><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+</ul></nav>
+<a class="brand" href="#">Aksir</a>
+<div class="credits">
+<div>Supported and developed by <a href="https://layardigital.agency" target="_blank" rel="noopener noreferrer">Layar Digital</a>.</div>
+<div>Aksir is in design phase — not production, and no robotics safety certification is claimed. Licensed under the <a href="https://github.com/afiatana/aksir/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache 2 license</a>.</div>
+</div>
+</div>
+</footer>
+
 <script>
-document.querySelectorAll(".tabs button").forEach(function(b){
-  b.addEventListener("click",function(){
-    document.querySelectorAll(".tabs button,.tabpane").forEach(function(e){e.classList.remove("on")});
-    b.classList.add("on");document.getElementById(b.dataset.t).classList.add("on");
-  });
-});
-
-var termBody=document.getElementById("termBody"),termInput=document.getElementById("termInput");
-var OUTPUTS={
-"aksir check examples/shop.aks --json":'<span class="ok">{"ok": true, "nodes": 5, "diagnostics": []}</span>\n<span class="dim">capabilities, budgets, and data flow verified in 3 ms</span>',
-"aksir build examples/shop.aks --out dist":'<span class="ok">built server.ts, index.html, graph.json, openapi.json, mcp-tools.json, client.ts</span>\n<span class="dim">artifact 3,078 B · secret field "cost" excluded everywhere</span>',
-"aksir build examples/shop.aks --target rust":'<span class="ok">built main.rs (zero crates) -> 462 KB binary</span>\n<span class="dim">idle RAM 4.2 MB · GET p50 0.41 ms</span>',
-"aksir build examples/shop.aks --target wasm":'<span class="ok">built app.wasm 72,719 B · linear memory 1.1 MB</span>\n<span class="dim">runs in browser, edge, and embedded hosts</span>',
-"aksir simulate examples/robot.aks --json":'<span class="ok">{"loop": "control-loop.drive", "violations": 0, "stopped_at": {"step": 180, "range_m": 0.5}}</span>\n<span class="dim">safety envelope held for all 200 steps</span>',
-"help":'<span class="dim">commands: aksir check | aksir build [--target rust|wasm] | aksir simulate | clear</span>'
-};
-function termPrint(html){termBody.innerHTML+=html+"\n";termBody.scrollTop=termBody.scrollHeight;}
-function termRun(cmd){
-  cmd=(cmd||"").trim();if(!cmd)return;
-  termPrint('<span class="p">$</span> '+cmd.replace(/</g,"&lt;"));
-  if(cmd==="clear"){termBody.innerHTML="";return;}
-  var out=OUTPUTS[cmd];
-  setTimeout(function(){termPrint(out||'<span class="err">unknown command — try: help</span>');},220);
+var EXAMPLES = [
+{
+name: "Web app",
+code: [
+"aksir 1",
+"",
+"// One graph: backend, frontend, budgets, capabilities.",
+"app shop budget { ram: 128mb, cpu: 50ms/req }",
+"",
+"entity Product {",
+"    id: uuid,",
+"    name: str(1..120),",
+"    price: money,",
+"    cost: money secret",
+"}",
+"",
+"api listProducts GET /products -> [Product]",
+"    cap { db.read }",
+"",
+"api createProduct POST /products <- Product -> Product",
+"    cap { db.write }",
+"",
+"ui productsPage /products",
+"    list Product fields { name, price }",
+"    form createProduct"
+].join("\n"),
+output: "$ aksir check examples/shop.aks --json\n{\"ok\": true, \"nodes\": 5, \"diagnostics\": []}\n\n$ aksir build examples/shop.aks --out dist\nbuilt server.ts, index.html, graph.json,\n      openapi.json, mcp-tools.json, client.ts\nartifact 3,078 B · secret field \"cost\" excluded everywhere"
+},
+{
+name: "Interop port",
+code: [
+"aksir 1",
+"",
+"// Typed ports beside your existing stack.",
+"app shop budget { ram: 128mb, cpu: 50ms/req }",
+"",
+"entity Order {",
+"    id: uuid,",
+"    total: money,",
+"    cardToken: str(1..64) secret",
+"}",
+"",
+"port chargePayment POST https://payments.example/charge",
+"    <- Order -> Receipt",
+"    cap { net.egress } budget { cpu: 20ms }",
+"",
+"api checkout POST /checkout <- Order -> Receipt",
+"    uses chargePayment",
+"    cap { db.write, net.egress }"
+].join("\n"),
+output: "$ aksir check examples/shop-payments.aks --json\n{\"ok\": true, \"diagnostics\": []}\n\nsecret \"cardToken\" is refused at the port boundary:\nAKS-FLOW-002 would reject any graph that lets it egress.\nEmitted: openapi.json (3.1) · mcp-tools.json · client.ts"
+},
+{
+name: "Robotics",
+code: [
+"aksir 1",
+"",
+"// Safety envelopes are types, not comments.",
+"app rover budget { ram: 64mb, cpu: 10ms/req }",
+"",
+"sensor lidar cap { device.read }",
+"    budget { cpu: 2ms }",
+"",
+"actuator motor cap { device.actuate }",
+"    limit { speed: 0..1.5 }",
+"",
+"control-loop drive 20hz reads lidar writes motor",
+"    safety { stop_distance_m: 0.5, max_speed: 1.5 }",
+"    budget { cpu: 4ms }"
+].join("\n"),
+output: "$ aksir simulate examples/robot.aks --json\n{\"loop\": \"control-loop.drive\", \"hz\": 20,\n \"steps\": 200, \"violations\": 0,\n \"stopped_at\": {\"step\": 180, \"range_m\": 0.5}}\n\nEnvelope held for every step. Simulation, not certification."
+},
+{
+name: "Delta patch",
+code: [
+"{",
+"  \"base\": \"sha256:92f44fcb88b317e42f95e08f52002eb85a5aa18fd1b30b2c83c6549a53e07610\",",
+"  \"provenance\": {",
+"    \"agent\": \"example\",",
+"    \"intent\": \"add product search\",",
+"    \"tokens\": 0",
+"  },",
+"  \"ops\": [{",
+"    \"op\": \"add\",",
+"    \"node\": \"api.searchProducts\",",
+"    \"expect\": null,",
+"    \"source\": \"api searchProducts GET /search -> [Product] cap { db.read }\"",
+"  }]",
+"}",
+"",
+"// Agents patch nodes, never rewrite files.",
+"// A stale base hash fails atomically."
+].join("\n"),
+output: "$ aksir patch examples/shop.aks examples/add-search.patch.json\npatch applied: +api.searchProducts\nchecker re-run: {\"ok\": true, \"diagnostics\": []}\n\nSame patch against a stale base:\nrejected atomically, graph unchanged."
 }
-document.getElementById("termRun").addEventListener("click",function(){termRun(termInput.value||"aksir check examples/shop.aks --json");termInput.value="";});
-termInput.addEventListener("keydown",function(e){if(e.key==="Enter"){termRun(termInput.value);termInput.value="";}});
-document.querySelectorAll(".term-hints button").forEach(function(b){b.addEventListener("click",function(){termRun(b.dataset.cmd);});});
-(function demo(){
-  var lines=["$ cat examples/shop.aks","aksir 1","app shop budget { ram: 128mb, cpu: 50ms/req }",
-  "entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }",
-  "api listProducts GET /products -> [Product] cap { db.read }",
-  "api createProduct POST /products <- Product -> Product cap { db.write }",
-  "ui productsPage /products list Product fields { name, price } form createProduct"];
-  var i=0;
-  function next(){
-    if(i<lines.length){termPrint((i===0?'<span class="p">$</span> '+lines[i].slice(2):lines[i]).replace(/</g,"&lt;").replace("&lt;-","&lt;-"));i++;setTimeout(next,i===1?500:260);}
-    else setTimeout(function(){termRun("aksir check examples/shop.aks --json");
-      setTimeout(function(){termPrint('<span class="dim">interactive terminal — type a command below or tap a hint</span> <span class="cursor"></span>');},600);},700);
+];
+var tab = 0, running = false;
+var editor = document.getElementById("editor");
+var pre = document.getElementById("highlight");
+var tabsEl = document.getElementById("tabs");
+var output = document.getElementById("output");
+var outputText = document.getElementById("outputText");
+var runBtn = document.getElementById("runBtn");
+var mobileMenu = document.getElementById("mobileMenu");
+var mobileLabel = document.getElementById("mobileToggleLabel");
+var runLabel = runBtn.innerHTML;
+function escapeHtml(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}
+function highlight(code){
+  var re = /(\/\/[^\n]*|"(?:[^"\\]|\\.)*"|\b(?:aksir|app|entity|api|ui|port|sensor|actuator|control-loop|budget|cap|uses|limit|safety|reads|writes|list|fields|form|secret|pii|true|false|null)\b|\b\d+(?:\.\d+)?(?:mb|ms|hz)?\b|\b(?:GET|POST|PUT|DELETE)\b)/g;
+  var out = "", last = 0, m;
+  while ((m = re.exec(code)) !== null) {
+    out += escapeHtml(code.slice(last, m.index));
+    var t = m[0], cls = "keyword";
+    if (t.indexOf("//") === 0) cls = "comment";
+    else if (t.charAt(0) === '"') cls = "string";
+    else if (/^\d/.test(t)) cls = "number";
+    else if (/^(GET|POST|PUT|DELETE)$/.test(t)) cls = "definition";
+    out += '<span class="' + cls + '">' + escapeHtml(t) + "</span>";
+    last = m.index + t.length;
   }
-  next();
-})();
+  out += escapeHtml(code.slice(last));
+  return out + "\n";
+}
+function render(){ pre.innerHTML = highlight(editor.value); }
+function select(i){
+  tab = i;
+  editor.value = EXAMPLES[i].code;
+  editor.scrollTop = 0; editor.scrollLeft = 0;
+  pre.scrollTop = 0; pre.scrollLeft = 0;
+  output.hidden = true;
+  mobileMenu.hidden = true;
+  mobileLabel.textContent = EXAMPLES[i].name;
+  var btns = tabsEl.children;
+  for (var j = 0; j < btns.length; j++) {
+    btns[j].className = j === i ? "active" : "";
+    btns[j].setAttribute("aria-selected", j === i ? "true" : "false");
+  }
+  render();
+}
+EXAMPLES.forEach(function(ex, i){
+  var b = document.createElement("button");
+  b.textContent = ex.name;
+  b.setAttribute("role", "tab");
+  b.addEventListener("click", function(){ select(i); });
+  tabsEl.appendChild(b);
+  var mb = document.createElement("button");
+  mb.textContent = ex.name;
+  mb.addEventListener("click", function(){ select(i); });
+  document.getElementById("mobileMenuItems").appendChild(mb);
+});
+function run(){
+  if (running) return;
+  running = true;
+  output.hidden = true;
+  runBtn.innerHTML = '<span class="spinner"></span>Run';
+  var edited = editor.value !== EXAMPLES[tab].code;
+  setTimeout(function(){
+    running = false;
+    runBtn.innerHTML = runLabel;
+    outputText.textContent = EXAMPLES[tab].output +
+      (edited ? "\n\n(note: you edited the example — this page replays the recorded output; run the real CLI from the repo to check your version)" : "");
+    output.hidden = false;
+  }, 450);
+}
+runBtn.addEventListener("click", run);
+document.getElementById("outputClose").addEventListener("click", function(){ output.hidden = true; });
+editor.addEventListener("input", render);
+editor.addEventListener("scroll", function(){ pre.scrollTop = editor.scrollTop; pre.scrollLeft = editor.scrollLeft; });
+editor.addEventListener("keydown", function(e){
+  if (e.key === "Tab") {
+    e.preventDefault();
+    var s = editor.selectionStart, end = editor.selectionEnd;
+    editor.value = editor.value.slice(0, s) + "    " + editor.value.slice(end);
+    editor.setSelectionRange(s + 4, s + 4);
+    render();
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); run(); }
+});
+document.getElementById("mobileToggle").addEventListener("click", function(){ mobileMenu.hidden = !mobileMenu.hidden; });
+document.getElementById("mobileMenuClose").addEventListener("click", function(){ mobileMenu.hidden = true; });
+var announce = document.getElementById("announce");
+try { if (localStorage.getItem("aksir-announce-dismissed") === "true") announce.hidden = true; } catch (e) {}
+document.getElementById("announceClose").addEventListener("click", function(){
+  announce.hidden = true;
+  try { localStorage.setItem("aksir-announce-dismissed", "true"); } catch (e) {}
+});
+var menuToggle = document.getElementById("menuToggle");
+var mobileNav = document.getElementById("mobileNav");
+menuToggle.addEventListener("click", function(){
+  var open = mobileNav.classList.toggle("open");
+  menuToggle.setAttribute("aria-expanded", open ? "true" : "false");
+});
+select(0);
 </script>
 </body>
 </html>
