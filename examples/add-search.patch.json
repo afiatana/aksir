@@ -1,0 +1,15 @@
+{
+  "base": "sha256:2aca3538661add10bc6314649cce1eb397e601be1a58194a34af93a5c632fffe",
+  "ops": [
+    {
+      "op": "add",
+      "node": "api.searchProducts",
+      "line": "api searchProducts GET /products/search -> [Product] cap { db.read } budget { cpu: 12ms/req }"
+    }
+  ],
+  "provenance": {
+    "agent": "example",
+    "intent": "add product search endpoint",
+    "tokens": 0
+  }
+}

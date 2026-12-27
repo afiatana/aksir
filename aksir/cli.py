@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import pathlib
 import sys
 
 from .checker import budget_report, check
 from .codegen import build as codegen_build
 from .parser import ParseError, parse
+from .patch import PatchError, apply_patch, serialize
 
 
 def _load(path: str):
@@ -19,12 +21,15 @@ def _load(path: str):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "budget", "build"):
+    for name in ("check", "budget", "build", "patch"):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("--json", action="store_true")
         if name == "build":
             p.add_argument("--out", default="dist")
+        if name == "patch":
+            p.add_argument("patch_file")
+            p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
 
     try:
@@ -35,6 +40,22 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "diagnostics": [diag]}, indent=2)
               if args.json else f"error: {exc}")
         return 2
+
+    if args.cmd == "patch":
+        try:
+            with open(args.patch_file, encoding="utf-8") as fh:
+                patch = json.load(fh)
+            new = apply_patch(graph, patch)
+        except (OSError, ValueError, PatchError, ParseError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2)
+                  if args.json else f"patch rejected: {exc}")
+            return 1
+        pathlib.Path(args.out).write_text(serialize(new), encoding="utf-8")
+        print(json.dumps({"ok": True, "base": graph.hash,
+                          "graph_hash": new.hash, "out": args.out,
+                          "provenance": patch["provenance"]}, indent=2)
+              if args.json else f"patched -> {args.out} ({new.hash[:19]}...)")
+        return 0
 
     if args.cmd == "budget":
         report = budget_report(graph)

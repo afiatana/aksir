@@ -1,0 +1,27 @@
+<html lang="en"><head><meta charset="utf-8">
+<title>productsPage</title></head><body>
+<h1>Product</h1>
+<ul id="items"></ul>
+<form id="create">
+      <label>name <input name="name" required></label>
+      <label>price <input name="price" required></label>
+  <button type="submit">Create</button>
+</form>
+<script>
+const API = "/products";
+const FIELDS = ["name", "price"];
+async function load() {
+  const rows = await (await fetch(API)).json();
+  document.getElementById("items").innerHTML =
+    rows.map(r => "<li>" + FIELDS.map(f => r[f]).join(" - ") + "</li>").join("");
+}
+document.getElementById("create").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(e.target));
+  for (const k in data) if (!isNaN(Number(data[k])) && data[k] !== "") data[k] = Number(data[k]);
+  await fetch(API, { method: "POST", headers: { "content-type": "application/json" },
+                      body: JSON.stringify(data) });
+  e.target.reset(); load();
+});
+load();
+</script></body></html>
