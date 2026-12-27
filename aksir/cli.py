@@ -1,4 +1,4 @@
-"""aksir CLI prototype: check and budget. Build/patch come later."""
+"""aksir CLI: check, budget, build, patch, simulate, explain."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ from .codegen_rust import build_rust
 from .codegen_wasm import build_wasm
 from .parser import ParseError, parse
 from .patch import PatchError, apply_patch, serialize
+from .explain import (explain_graph, explain_node, read_provenance,
+                      record_patch, similar_ids)
 from .simulate import simulate
 
 
@@ -24,7 +26,7 @@ def _load(path: str):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "budget", "build", "patch", "simulate"):
+    for name in ("check", "budget", "build", "patch", "simulate", "explain"):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("--json", action="store_true")
@@ -34,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
         if name == "patch":
             p.add_argument("patch_file")
             p.add_argument("--out", required=True)
+        if name == "explain":
+            p.add_argument("node", nargs="?")
     args = ap.parse_args(argv)
 
     try:
@@ -55,10 +59,72 @@ def main(argv: list[str] | None = None) -> int:
                   if args.json else f"patch rejected: {exc}")
             return 1
         pathlib.Path(args.out).write_text(serialize(new), encoding="utf-8")
+        record_patch(args.out, graph.hash, new.hash, patch,
+                     prior_entries=read_provenance(args.file))
         print(json.dumps({"ok": True, "base": graph.hash,
                           "graph_hash": new.hash, "out": args.out,
                           "provenance": patch["provenance"]}, indent=2)
               if args.json else f"patched -> {args.out} ({new.hash[:19]}...)")
+        return 0
+
+    if args.cmd == "explain":
+        entries = read_provenance(args.file)
+        if args.node is None:
+            info = explain_graph(graph, entries)
+            if args.json:
+                print(json.dumps(info, indent=2, sort_keys=True))
+            else:
+                kinds = ", ".join(f"{k}={v}" for k, v
+                                  in info["nodes_by_kind"].items())
+                print(f"graph {info['graph_hash']}")
+                print(f"nodes: {info['nodes']} ({kinds})")
+                print(f"app budget: {info['budget']['app_budget']}")
+                print("budget unknown: "
+                      f"{info['budget']['budget_unknown'] or 'none'}")
+                prov = info["provenance"]
+                print(f"provenance: {prov['entries']} patch(es) recorded")
+                if prov["last_patch"]:
+                    last = prov["last_patch"]
+                    print(f"last patch: {last['timestamp']} "
+                          f"{last['provenance']['agent']}: "
+                          f"{last['provenance']['intent']}")
+                else:
+                    print("no provenance log yet; patches applied with "
+                          "`aksir patch` are recorded next to the .aks file")
+            return 0
+        info = explain_node(graph, args.node, entries)
+        if info is None:
+            suggestions = similar_ids(graph, args.node)
+            if args.json:
+                print(json.dumps({"ok": False,
+                                  "error": f"unknown node {args.node}",
+                                  "similar": suggestions},
+                                 indent=2, sort_keys=True))
+            else:
+                print(f"error: unknown node {args.node}")
+                if suggestions:
+                    print("similar: " + ", ".join(suggestions))
+            return 1
+        if args.json:
+            print(json.dumps(info, indent=2, sort_keys=True))
+        else:
+            print(f"{info['node']} ({info['kind']})")
+            print(f"  {info['line']}")
+            print(f"  hash: {info['hash']}")
+            print(f"  capabilities: {info['capabilities'] or 'none'}")
+            print(f"  budget: {info['budget'] or 'none'}")
+            for label, edges in (("edges out", info["edges_out"]),
+                                 ("edges in", info["edges_in"])):
+                text = ", ".join(f"{e['rel']} {e['node']}" for e in edges)
+                print(f"  {label}: {text or 'none'}")
+            if info["provenance"]:
+                print("  provenance:")
+                for h in info["provenance"]:
+                    print(f"    {h['timestamp']} {h['op']} by {h['agent']} "
+                          f"({h['tokens']} tokens): {h['intent']}")
+            else:
+                print("  provenance: none recorded (node predates the "
+                      "log or no patch touched it)")
         return 0
 
     if args.cmd == "simulate":

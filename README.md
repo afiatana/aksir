@@ -56,6 +56,7 @@ aksir check --json   # machine-readable diagnostics for agents
 aksir patch          # apply an agent delta patch to the graph
 aksir budget         # resource budget report
 aksir build          # emit backend, frontend, and edge targets
+aksir explain        # why a node exists: provenance trail per node
 ```
 
 ## Roadmap

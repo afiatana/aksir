@@ -154,6 +154,30 @@ Agents do not rewrite graphs; they patch them. A patch is a JSON document:
   accepted. A patch that breaks a budget or capability is rejected whole.
 - Provenance is mandatory: which agent, what intent, how many tokens.
   This feeds the token benchmark and later audit.
+- Applying a patch appends one line to an append-only sidecar log next
+  to the resulting .aks file, `<name>.aks.provenance.jsonl`:
+
+  ```json
+  {"timestamp": "2026-12-28T00:00:00Z", "base": "sha256:<before>",
+   "result": "sha256:<after>",
+   "ops": [{"op": "add", "node": "api.searchProducts"}],
+   "provenance": {"agent": "...", "intent": "...", "tokens": 1234}}
+  ```
+
+  Failed or stale patches record nothing. When `patch --out` writes a
+  new file, prior log entries are carried over so history follows the
+  graph. The log is audit data only; it never affects checking.
+
+### 6.1 Explain
+
+`aksir explain <file.aks> [node-id] [--json]` answers why a node exists.
+Without a node id it summarizes the graph: hash, node counts by kind,
+budget report, provenance entry count and last patch. With a node id it
+shows kind, canonical line, content hash, capabilities, budget, edges
+in/out, and the provenance history that added/replaced/removed that
+node. Unknown node ids exit 1 with similar-id suggestions. A missing
+provenance log is not an error: history is empty and noted as such.
+Output ordering is deterministic; `--json` keys are stable.
 
 ## 7. Diagnostics
 
