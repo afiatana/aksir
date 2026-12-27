@@ -1,0 +1,196 @@
+# Aksir Graph IR Specification — v0.1 (draft)
+
+Status: design draft, 27 December 2026. Nothing in this document is a
+stability promise. Sections marked **MUST** are requirements for the first
+implementation; everything else is open for RFC discussion.
+
+## 1. Thesis
+
+Aksir is not a language humans write. It is an intermediate representation
+(IR) that AI agents write and patch, a compiler verifies, and code generators
+turn into running systems.
+
+The unit of source is one **semantic graph** per application. Backend API,
+frontend UI, database schema, realtime channels, and edge/robotics adapters
+are projections of that graph, never separate sources of truth.
+
+Three properties distinguish Aksir and MUST be demonstrated by benchmark,
+not asserted:
+
+1. **Delta patches per node** — agents change one node at a time against a
+   content hash, instead of rewriting files.
+2. **Budgets as types** — CPU, RAM, VRAM, latency, energy, and token cost
+   are declared, composed, and checked by the compiler.
+3. **Tiered contracts** — capabilities and data flow are checked statically
+   first; simulation and formal proof are reserved for critical modules.
+
+## 2. The graph
+
+### 2.1 Nodes
+
+Every node MUST have a stable ID, a kind, and a content hash of its canonical
+form. IDs are path-based and human-debuggable (`entity.Product`,
+`api.listProducts`, `ui.productsPage`); identity survives edits, the hash
+does not.
+
+Node kinds in v0.1:
+
+| Kind     | Meaning                                             |
+|----------|-----------------------------------------------------|
+| `app`    | Root: name, global budget, target profile           |
+| `entity` | Persisted data shape; owns `field` nodes            |
+| `field`  | Typed attribute with constraints                    |
+| `api`    | One operation: input, output, effects, capability   |
+| `ui`     | One screen/component bound to api/entity nodes      |
+| `job`    | Scheduled or event-driven work                      |
+| `port`   | Typed interop boundary to an external system        |
+| `policy` | Capability, budget, or safety rule other nodes cite |
+
+Robotics/edge node kinds (`sensor`, `actuator`, `control-loop`) are reserved
+for the edge profile and are out of scope for v0.1.
+
+### 2.2 Edges
+
+Edges are typed and directed: `reads`, `writes`, `calls`, `renders`,
+`emits`, `depends-on`, `governed-by`. The compiler MUST reject an edge whose
+endpoint kinds cannot legally connect (for example, a `ui` node writing an
+`entity` directly — writes go through an `api` node so capability and budget
+checks have a choke point).
+
+### 2.3 Canonical form
+
+The graph MUST serialize deterministically: nodes sorted by ID, fields sorted
+by name, no insignificant whitespace, UTF-8, LF line endings. Two agents
+producing the same graph MUST produce byte-identical canonical form and
+therefore the same hash. This is what makes delta patches, caching, and
+provenance possible.
+
+The `.aks` surface syntax is a projection of the canonical graph for agent
+convenience. The graph, not the text, is the source of truth. Every `.aks`
+file MUST start with the magic header `aksir 1` so tools can distinguish it
+from other formats using the `.aks` extension.
+
+```aks
+aksir 1
+app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
+entity Product { id: uuid, name: str(1..120), price: money }
+api listProducts GET /products -> [Product] cap { db.read }
+api createProduct POST /products <- Product -> Product cap { db.write }
+ui productsPage /products list Product form createProduct cap { api.read, api.write }
+```
+
+## 3. Types
+
+Primitive types: `bool`, `int`, `float`, `decimal`, `money`, `str(min..max)`,
+`uuid`, `time`, `bytes`, `enum(...)`, lists `[T]`, optionals `T?`, and
+references to `entity` nodes. Constraints (range, length, uniqueness,
+required) are part of the type and MUST be enforced identically in generated
+database schema, API validation, and UI forms — one declaration, three
+enforcements, no drift.
+
+## 4. Capabilities and effects
+
+Every `api`, `job`, and `ui` node declares the capabilities it needs
+(`db.read`, `db.write`, `net.egress`, `fs.read`, `device.actuate`, …) and
+the effects it performs. Rules:
+
+- A node MUST NOT use a capability it did not declare. Undeclared use is a
+  compile error, not a runtime surprise.
+- Capabilities compose by union up the call graph and MUST be a subset of
+  what the `app` node grants.
+- Data-flow labels (`public`, `internal`, `secret`, `pii`) travel with
+  fields. A `secret` or `pii` field MUST NOT reach a `ui` node or a
+  `net.egress` port unless a `policy` node explicitly declassifies it.
+- Generated code MUST enforce the same checks at runtime (defense in depth);
+  static proof does not excuse a permissive runtime.
+
+## 5. Budgets as types
+
+A budget is a set of resource bounds declared on `app` and refinable per
+node:
+
+```aks
+budget { ram: 128mb, cpu: 50ms/req, latency p95: 200ms, token: $0.01/req }
+```
+
+Dimensions in v0.1: `ram` (resident), `cpu` (per request or per tick),
+`latency` (percentile), `token` (agent cost per operation), `energy`
+(reserved for edge). Composition rules:
+
+- Resident resources (`ram`) compose by **sum** over concurrently live nodes.
+- Per-request resources (`cpu`, `token`) compose by **sum along a call path**
+  and MUST be checked against the tightest enclosing bound.
+- Latency composes by **max-plus** along a path (sum of sequential hops,
+  max of parallel branches).
+- A node that cannot state its cost MUST declare `budget: unknown`, which
+  the checker reports as a warning and `aksir budget` surfaces explicitly.
+  Silent unknowns are forbidden; declared unknowns are honest.
+
+The checker MUST reject a graph whose composed budget exceeds the `app`
+bound, with a diagnostic naming the path that busts it. Runtime enforcement
+(scheduler quotas, request deadlines) is a later phase; v0.1 proves the
+static check.
+
+## 6. Delta patches
+
+Agents do not rewrite graphs; they patch them. A patch is a JSON document:
+
+```json
+{
+  "base": "sha256:<canonical graph hash>",
+  "ops": [
+    { "op": "replace", "node": "entity.Product",
+      "expect": "sha256:<node hash>",
+      "with": { "kind": "entity", "fields": ["..."] } },
+    { "op": "add", "node": "api.searchProducts", "with": { "...": "..." } }
+  ],
+  "provenance": { "agent": "<model/tool>", "intent": "<why>", "tokens": 1234 }
+}
+```
+
+- `base` and per-node `expect` hashes MUST match before any op applies;
+  a stale patch fails atomically, never partially.
+- After applying, the full checker MUST pass before the new graph is
+  accepted. A patch that breaks a budget or capability is rejected whole.
+- Provenance is mandatory: which agent, what intent, how many tokens.
+  This feeds the token benchmark and later audit.
+
+## 7. Diagnostics
+
+`aksir check --json` emits machine-readable diagnostics; agents are the
+primary reader. Each diagnostic MUST carry a stable code, the node ID, the
+violated rule, and a suggested repair when one is mechanical.
+
+```json
+{ "code": "AKS-BUDGET-001", "node": "api.listProducts",
+  "rule": "cpu path 80ms/req exceeds app bound 50ms/req",
+  "path": ["ui.productsPage", "api.listProducts", "entity.Product"],
+  "repair": "raise app cpu bound or add pagination to listProducts" }
+```
+
+## 8. Code generation
+
+v0.1 targets exactly two projections from one graph:
+
+- **Backend:** TypeScript HTTP API + SQLite schema/migrations, validation
+  generated from field types, capability checks generated from declarations.
+- **Frontend:** TypeScript UI (list + form per entity in the test app),
+  typed client generated from `api` nodes.
+
+Generated code is a build artifact. Humans and agents MUST NOT edit it;
+fixes go through the graph. Every generated file carries the graph hash it
+was built from.
+
+## 9. Non-goals for v0.1
+
+No realtime kernel, no ROS 2 replacement, no bundled LLM, no AGI claims, no
+production robotics safety claims, no general-purpose escape hatch that
+bypasses capability or budget checks. Interop `port` nodes are specified
+here but implemented in Phase 3.
+
+## 10. Open questions (RFC)
+
+1. Budget algebra for GPU/VRAM and streaming workloads.
+2. Patch conflict resolution when two agents patch sibling nodes.
+3. How much of the checker must be proved vs. property-tested.
+4. Edge profile: `no_std` runtime size ceiling and energy accounting.
