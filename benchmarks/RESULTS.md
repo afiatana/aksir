@@ -51,3 +51,21 @@ side and the much smaller source the agent must emit (444 chars vs
 3,110 bytes of TypeScript/HTML in this run). A cold-start, multi-trial,
 multi-model measurement is still owed before quoting a token-saving
 percentage publicly.
+
+## Optimization pass (27 December 2026, maintainer directive)
+
+The emitter was rewritten from a generic config-driven runtime to
+specialized per-route handlers: no embedded graph model, no generic
+validator, only the routes/columns/checks the graph uses, UI read once at
+startup. Three reruns of `benchmarks/run.py`:
+
+| Axis | Before | After | Baseline |
+|---|---|---|---|
+| Artifact size | 6,123 B | **3,078 B** | 3,503 B |
+| Idle RSS | 89.0 MB | **82.0–82.4 MB** | 82.3–82.4 MB |
+| GET p50 / p95 | 0.73 / 1.11 ms | 0.75–0.83 / 1.03–1.45 ms | 0.74–1.12 / 1.34–1.50 ms |
+
+Artifact size now beats the hand-written baseline. Idle RSS is at parity
+because both sides sit on the Node runtime floor (~82 MB); going below it
+requires the Phase 2 Rust/WASM or native target, not emitter tuning.
+That is the honest next lever for "light on low-memory devices".
