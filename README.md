@@ -31,6 +31,13 @@ npm package is prepared but not yet published (registry account pending).
   data flow to UI and egress ports, and composed CPU budgets are checked
   at build time with machine-readable diagnostics. Budgets are **not**
   enforced at runtime yet — there is no scheduler quota or deadline.
+- **Auth.** An api may declare `auth { admin, editor }` (or `auth { any }`);
+  no auth block means public. Generated servers check
+  `Authorization: Bearer <token>` against env `AKSIR_TOKEN_<ROLE>` with
+  constant-time comparison: 401 missing/invalid, 403 wrong role, and 503
+  fail-closed when a declared role's token env is not configured — never
+  silently public. Bearer role tokens only: no users, sessions, or OAuth
+  yet, and one shared token per role. Example: `examples/shop-auth.aks`.
 - **Codegen.** TypeScript (Node, zero dependencies), native Rust
   (zero crates), and WASM targets from the same graph: list/create APIs
   (GET/POST only), one page per UI node, SQLite schema with additive
@@ -47,16 +54,39 @@ npm package is prepared but not yet published (registry account pending).
   [`docs/grammar.ebnf`](docs/grammar.ebnf) is the formal grammar;
   `aksir check --json` reports all parse errors in one pass with line
   numbers and repair hints, and checker diagnostics carry node lines.
+  `aksir mcp` serves the same operations over MCP (below).
+
+## MCP server
+
+`aksir mcp` is a zero-dependency stdio MCP server (JSON-RPC 2.0,
+newline-delimited) so agents can work in-band instead of shelling out:
+`aksir_llms` (returns the syntax guide), `aksir_check`,
+`aksir_budget`, `aksir_patch` (with `dry_run`), `aksir_explain`, and
+`aksir_build`. Results are structured JSON; protocol errors are
+JSON-RPC error objects, tool failures are `isError` results carrying
+diagnostics the agent can repair. Tools only touch paths the caller
+passes; no shell is invoked.
+
+Client config (Claude Code, or any MCP client using `mcpServers`):
+
+```json
+{
+  "mcpServers": {
+    "aksir": { "command": "aksir", "args": ["mcp"] }
+  }
+}
+```
+
+Claude Code one-liner: `claude mcp add aksir -- aksir mcp`.
 
 ## Roadmap (not implemented)
 
-- Authentication and authorization — capabilities are build-time checks;
-  generated endpoints are currently public.
+- Users, passwords, sessions, OAuth/OIDC, token expiry/rotation, and
+  per-user identity/audit — today auth is shared bearer role tokens only.
 - Real-app basics: primary keys/constraints beyond types, relations,
   update/delete, path parameters, pagination.
 - A custom-logic escape hatch (typed node pointing at hand-written code)
   so systems are not capped at simple CRUD.
-- An MCP server for check/patch/explain.
 - Runtime budget enforcement, realtime channels, ROS 2/DDS/MQTT
   adapters, GPU/VRAM budget algebra, destructive/rename migrations,
   and formal proof for critical modules.

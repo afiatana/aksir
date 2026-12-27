@@ -124,6 +124,36 @@ fn err(lineno: usize, message: String) -> ParseError {
 /// unknown capabilities, unsupported api methods, unsafe paths, and
 /// malformed budget items are errors, never silently ignored.
 fn validate_line(kind: &str, line: &str, lineno: usize) -> Result<(), ParseError> {
+    if let Some(auth) = block(line, "auth") {
+        if kind != "api" {
+            return Err(err(lineno, format!(
+                "block `auth` is not allowed on a {kind} node (auth is api-only)")));
+        }
+        let roles: Vec<&str> = auth.split(',').map(str::trim).collect();
+        if roles.iter().any(|r| r.is_empty()) {
+            return Err(err(lineno, "empty item in auth block".to_string()));
+        }
+        for role in &roles {
+            let ok = role.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && role.chars().all(|c| c.is_ascii_lowercase()
+                    || c.is_ascii_digit() || c == '_' || c == '-');
+            if !ok {
+                return Err(err(lineno, format!(
+                    "invalid auth role `{role}`: roles must match [a-z][a-z0-9_-]*")));
+            }
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for role in &roles {
+            if seen.contains(role) {
+                return Err(err(lineno, "duplicate auth role".to_string()));
+            }
+            seen.push(role);
+        }
+        if roles.contains(&"any") && roles.len() > 1 {
+            return Err(err(lineno,
+                "auth { any } must stand alone, not combine with roles".to_string()));
+        }
+    }
     if let Some(caps) = block(line, "cap") {
         for cap in caps.split(',').map(str::trim).filter(|c| !c.is_empty()) {
             if !CAPABILITIES.contains(&cap) {
@@ -441,6 +471,22 @@ mod tests {
             "api d GET /x -> [Product] cap { db.raed }",
             "api d GET /x -> [Product] cap { db.read } budget { cpu: fast }",
             "api d GET /x -> [Product] cap { db.read } budget { cpu: 2 }",
+        ] {
+            let src = format!("aksir 1\napp s\nentity Product {{ id: uuid }}\n{bad}\n");
+            assert!(parse(&src).is_err(), "should reject: {bad}");
+        }
+    }
+
+    #[test]
+    fn auth_block_is_api_only_and_roles_strict() {
+        let ok = "aksir 1\napp s\nentity Product { id: uuid }\n\
+            api c POST /x <- Product -> Product auth { admin, shop-manager } cap { db.write }\n";
+        assert!(parse(ok).is_ok());
+        for bad in [
+            "api c POST /x auth { Admin } cap { db.write }",
+            "api c POST /x auth { any, admin } cap { db.write }",
+            "api c POST /x auth { admin, admin } cap { db.write }",
+            "ui p /p list Product auth { admin } cap { api.read }",
         ] {
             let src = format!("aksir 1\napp s\nentity Product {{ id: uuid }}\n{bad}\n");
             assert!(parse(&src).is_err(), "should reject: {bad}");

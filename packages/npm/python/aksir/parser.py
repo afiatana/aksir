@@ -26,6 +26,9 @@ def _hint_for(message: str) -> str:
         return "make the first line exactly: aksir 1"
     if "unknown capability" in m:
         return "capabilities are a closed whitelist; copy one verbatim"
+    if "auth" in m or "role" in m:
+        return ("auth is api-only: auth { admin } or auth { any }; roles "
+                "match [a-z][a-z0-9_-]*")
     if "unsupported api method" in m:
         return "use GET (list) or POST (create); update/delete do not exist yet"
     if "unsafe" in m and "path" in m:
@@ -138,6 +141,27 @@ CAPABILITIES = frozenset({
     "fs.read", "fs.write", "device.read", "device.actuate",
 })
 
+# Auth roles: lowercase identifiers, e.g. admin, shop-manager. The
+# special role `any` means any authenticated caller and must stand
+# alone. A role's bearer token comes from env AKSIR_TOKEN_<ROLE>
+# (uppercased, '-' -> '_') at deploy time, never from the graph.
+ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+
+
+def auth_roles_error(roles) -> str | None:
+    """Why this auth role list is invalid, or None if it is valid."""
+    if not isinstance(roles, list) or not roles:
+        return "auth block must list at least one role, e.g. auth { admin }"
+    for role in roles:
+        if not isinstance(role, str) or not ROLE_RE.match(role):
+            return (f"invalid auth role {role!r}: roles must match "
+                    f"[a-z][a-z0-9_-]*")
+    if len(set(roles)) != len(roles):
+        return "duplicate auth role"
+    if "any" in roles and len(roles) > 1:
+        return "auth { any } must stand alone, not combine with roles"
+    return None
+
 _LABELS = {"public", "internal", "secret", "pii"}
 _PRIMITIVE_TYPES = {"bool", "int", "float", "decimal", "money", "str",
                     "uuid", "time", "bytes"}
@@ -170,7 +194,7 @@ _ALL_KINDS = frozenset({
 
 _BLOCKS_BY_KIND = {
     "app": {"budget", "cap"},
-    "api": {"budget", "cap"},
+    "api": {"budget", "cap", "auth"},
     "port": {"budget", "cap"},
     "ui": {"budget", "cap", "fields"},
     "sensor": {"budget", "cap", "limit"},
@@ -276,6 +300,19 @@ def _parse_caps(text: str, line: int) -> list[str]:
     return sorted(caps)
 
 
+def _parse_auth(text: str, line: int) -> list[str]:
+    roles = []
+    for item in text.split(","):
+        role = item.strip()
+        if not role:
+            raise ParseError(line, "empty item in auth block")
+        roles.append(role)
+    error = auth_roles_error(roles)
+    if error:
+        raise ParseError(line, error)
+    return sorted(roles)
+
+
 def _parse_idents(text: str, what: str, line: int) -> list[str]:
     names = []
     for item in text.split(","):
@@ -372,6 +409,10 @@ def parse(source: str) -> Graph:
             kind = line.split(None, 1)[0]
 
             if kind == "entity":
+                if re.search(r"\bauth\s*\{", line):
+                    raise ParseError(
+                        lineno, "block 'auth' is not allowed on an entity "
+                                "node (auth is api-only)")
                 m = re.fullmatch(rf"entity\s+({IDENT})\s*\{{([^{{}}]*)\}}", line)
                 if not m:
                     raise ParseError(lineno, f"malformed entity: {line}")
@@ -439,10 +480,16 @@ def parse(source: str) -> Graph:
                                 f"are rejected instead of being silently "
                                 f"generated as inserts")
                 _check_path(m.group(3), "api", lineno)
-                graph.add(Node(f"api.{m.group(1)}", "api", m.group(1), {
+                props = {
                     "method": method, "path": m.group(3),
                     "input": m.group(4), "output": m.group(5),
-                    "uses": m.group(6), "cap": caps, "budget": budget}), lineno)
+                    "uses": m.group(6), "cap": caps, "budget": budget}
+                if "auth" in blocks:
+                    # Only present when declared: no auth block means
+                    # public, and existing graph hashes do not change.
+                    props["auth"] = _parse_auth(blocks["auth"], lineno)
+                graph.add(Node(f"api.{m.group(1)}", "api", m.group(1),
+                               props), lineno)
             elif kind == "port":
                 m = re.fullmatch(
                     rf"port\s+({IDENT})\s+({IDENT})\s+(\S+)"

@@ -69,6 +69,9 @@ def openapi(graph: Graph) -> dict:
                     "x-aksir-budget": api.props.get("budget", {})}
         if api.props.get("uses"):
             op["x-aksir-uses-port"] = f"port.{api.props['uses']}"
+        if api.props.get("auth"):
+            op["x-aksir-auth"] = api.props["auth"]
+            op["security"] = [{"bearerAuth": []}]
         body = _ref(api.props.get("input"), entities)
         if body:
             op["requestBody"] = {"required": True, "content": {
@@ -76,13 +79,27 @@ def openapi(graph: Graph) -> dict:
         out = _ref(api.props.get("output"), entities)
         op["responses"] = {"200": {"description": "ok", **(
             {"content": {"application/json": {"schema": out}}} if out else {})}}
+        if api.props.get("auth"):
+            op["responses"]["401"] = {"description": "missing or invalid "
+                                      "bearer token"}
+            op["responses"]["403"] = {"description": "token role not "
+                                      "allowed on this api"}
+            op["responses"]["503"] = {"description": "auth declared but "
+                                      "role token env not configured "
+                                      "(fail closed)"}
         paths.setdefault(api.props["path"], {})[api.props["method"].lower()] = op
+    components: dict = {"schemas": {name: _schema(ent)
+                                    for name, ent in entities.items()}}
+    if any(api.props.get("auth") for api in graph.by_kind("api")):
+        components["securitySchemes"] = {"bearerAuth": {
+            "type": "http", "scheme": "bearer",
+            "description": "Role token from env AKSIR_TOKEN_<ROLE> on the "
+                           "server; roles per operation in x-aksir-auth"}}
     return {"openapi": "3.1.0",
             "info": {"title": app.name, "version": "0.2.0",
                      "x-aksir-graph": graph.hash},
             "paths": paths,
-            "components": {"schemas": {name: _schema(ent)
-                                       for name, ent in entities.items()}}}
+            "components": components}
 
 
 def mcp_tools(graph: Graph) -> dict:
@@ -101,6 +118,8 @@ def mcp_tools(graph: Graph) -> dict:
             "x-aksir-node": node.id,
             "x-aksir-cap": node.props.get("cap", []),
             "x-aksir-budget": node.props.get("budget", {}),
+            **({"x-aksir-auth": node.props["auth"]}
+               if node.props.get("auth") else {}),
         })
     return {"tools": tools, "x-aksir-graph": graph.hash}
 
@@ -114,6 +133,7 @@ def client_ts(graph: Graph) -> str:
             for f, s in _public_fields(ent).items())
         lines.append(f"export interface {name} {{ {fields} }}")
     lines.append('const base = process.env.AKSIR_BASE ?? "http://localhost:8787";')
+    lines.append("export interface AksirOptions { token?: string }")
     for node in graph.by_kind("api") + graph.by_kind("port"):
         url = (node.props.get("path") if node.kind == "api"
                else node.props.get("url"))
@@ -124,9 +144,22 @@ def client_ts(graph: Graph) -> str:
         out_ts = (f"{out}[]" if (node.props.get("output") or "").startswith("[")
                   else out or "unknown")
         arg = f"input: {inp}" if inp in entities else ""
-        body = (', body: JSON.stringify(input), '
-                'headers: {"content-type": "application/json"}'
-                if arg else "")
+        if node.kind == "api":
+            # Token option (or AKSIR_TOKEN env) for auth-declared apis.
+            # Ports never receive it: they are external services.
+            arg = (arg + ", " if arg else "") + "opts?: AksirOptions"
+            content_type = ('"content-type": "application/json", '
+                            if inp in entities else "")
+            headers = ('headers: { ' + content_type +
+                       '...((opts?.token ?? process.env.AKSIR_TOKEN) '
+                       '? { authorization: "Bearer " + '
+                       '(opts?.token ?? process.env.AKSIR_TOKEN) } : {}) }')
+            body = (", body: JSON.stringify(input), " if inp in entities
+                    else ", ") + headers
+        else:
+            body = (', body: JSON.stringify(input), '
+                    'headers: {"content-type": "application/json"}'
+                    if arg else "")
         lines.append(
             f"export async function {node.name}({arg}): Promise<{out_ts}> {{\n"
             f'  const r = await fetch({url_expr}, '

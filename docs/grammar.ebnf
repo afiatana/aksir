@@ -23,7 +23,7 @@ comment         = "#" , { any-char } , newline ;
 node            = app | entity | api | ui | port
                 | sensor | actuator | control-loop ;
 
-(* Blocks: budget/cap/fields/limit/safety blocks are extracted from
+(* Blocks: budget/cap/fields/limit/safety/auth blocks are extracted from
    anywhere on the line by the parser, in any order, at most once
    each; the remaining "head" must then match the node rule. The
    conventional order (head first, then blocks) is shown below and
@@ -39,7 +39,8 @@ label           = "public" | "internal" | "secret" | "pii" ;
 api             = "api" , name , api-method , path ,
                   [ "<-" , type-ref ] , [ "->" , type-ref ] ,
                   [ "uses" , name ] ,
-                  [ cap-block ] , [ budget-block ] ;
+                  [ auth-block ] , [ cap-block ] , [ budget-block ] ;
+                (* no auth-block = public endpoint *)
 api-method      = "GET" | "POST" ;
                 (* PUT/PATCH/DELETE are parse errors, by design *)
 
@@ -85,6 +86,14 @@ capability      = "db.read" | "db.write" | "api.read" | "api.write"
                 | "device.read" | "device.actuate" ;
 
 fields-block    = "fields" , "{" , name , { "," , name } , "}" ;
+
+auth-block      = "auth" , "{" , role , { "," , role } , "}" ;
+                (* api nodes only; on any other kind it is an error *)
+role            = "any" | role-name ;
+role-name       = lowercase , { lowercase | digit | "_" | "-" } ;
+                (* [a-z][a-z0-9_-]*; roles unique per node;
+                   "any" = any authenticated caller, stands alone;
+                   token from env AKSIR_TOKEN_<ROLE> at deploy time *)
 
 limit-block     = "limit" , "{" , limit-item ,
                   { "," , limit-item } , "}" ;
@@ -169,6 +178,8 @@ unit            = letter , { letter | "/" } ;
    - control-loop safety envelope present            (AKS-SAFE-002)
    - max_speed inside actuator limit                 (AKS-SAFE-003)
    - duplicate method+path routes / ui paths         (AKS-ROUTE-001)
+   - auth block api-only, roles well-formed/unique,
+     "any" stands alone                              (AKS-AUTH-001)
    - api method GET/POST, capability whitelist
      (defense in depth for programmatic graphs)      (AKS-METHOD-001,
                                                         AKS-CAP-003)

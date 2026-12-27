@@ -35,3 +35,6 @@ aksir = "aksir.cli:main"
 
 [tool.setuptools]
 packages = ["aksir"]
+
+[tool.setuptools.package-data]
+aksir = ["llms.txt"]

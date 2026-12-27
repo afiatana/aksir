@@ -309,3 +309,90 @@ migrations are not implemented. Every ui node generates a page, served
 at its declared path unless an api route owns that path (then
 `/<uiName>.html`); the first page is also `/` and `index.html`.
 Generated UI renders data with `textContent`, never `innerHTML`.
+
+## Authentication and authorization (implemented 28 December 2026)
+
+An api node may declare who may call it, in one block:
+
+```aks
+api createProduct POST /products <- Product -> Product auth { admin, editor } cap { db.write }
+api listProducts GET /products -> [Product] auth { any } cap { db.read }
+```
+
+Rules: `auth` is api-only (any other node kind is a parse error, and
+AKS-AUTH-001 in the checker for programmatic graphs). Roles match
+`[a-z][a-z0-9_-]*`, are unique, and `auth { any }` - any authenticated
+caller - must stand alone. No auth block means public; that is the
+documented default, and graphs without auth keep their existing hashes.
+Auth is orthogonal to capabilities: `cap` says what the node may do,
+`auth` says who may call it. No new capability is required.
+
+Runtime: callers send `Authorization: Bearer <token>`. A role's token
+comes from the deployment environment, never the graph:
+`AKSIR_TOKEN_<ROLE>` with the role uppercased and `-` turned into `_`
+(`shop-manager` -> `AKSIR_TOKEN_SHOP_MANAGER`; `any` also accepts
+`AKSIR_TOKEN_ANY` and every other declared role's token). Comparison
+is constant-time (SHA-256 digests + `timingSafeEqual` in generated JS,
+manual constant-time compare in generated Rust). Outcomes: missing or
+invalid token `401`, a token valid for a different role `403`, and -
+fail closed - if an auth-declared endpoint's role tokens are not all
+configured in env (empty counts as missing) it answers
+`503 {"error":"auth not configured"}` to everyone rather than silently
+going public. For `auth { any }`, at least one known role token must
+be configured.
+
+Per target: TypeScript and native Rust enforce in the generated
+server. The WASM module receives no headers, so the generated
+`host.mjs` enforces the same check before calling the module; anyone
+embedding the module directly must enforce it themselves. Generated
+UI pages whose list/form api requires auth prompt for a token, keep it
+in `sessionStorage`, send the `Authorization` header, and drop it on
+401/403 (data still renders via `textContent`). OpenAPI output gains a
+`bearerAuth` security scheme plus per-operation `security`,
+`x-aksir-auth` roles, and 401/403/503 responses; MCP tools carry
+`x-aksir-auth`; `client.ts` functions accept `{ token }` (falling back
+to `AKSIR_TOKEN` env) and never send it to external ports. Example:
+`examples/shop-auth.aks`.
+
+Honest limits: bearer role tokens only - no users, passwords,
+sessions, OAuth/OIDC, token expiry/rotation, or per-user identity, and
+one shared token per role means no audit trail of who called. Those
+stay roadmap; terminate TLS in front of the generated server, since a
+bearer token over plain HTTP is a credential on the wire.
+
+## MCP server (implemented 28 December 2026)
+
+`aksir mcp` is a stdio MCP server: JSON-RPC 2.0, newline-delimited,
+zero dependencies, nothing but protocol on stdout. It implements
+`initialize` (echoes the client's `protocolVersion`, default
+2024-11-05), `notifications/initialized` and other notifications
+(never answered), `ping`, `tools/list`, and `tools/call`, including
+JSON-RPC batches. Unknown methods return -32601, unknown tools and
+bad params -32602, malformed JSON -32700; the server survives all of
+them. Tool-level failures (diagnostics, rejected patch, missing file,
+refused build) are `isError` tool results with structured payloads,
+not protocol errors, so the agent can read and repair them.
+
+Tools, all wrapping the same code as the CLI:
+
+- `aksir_llms {}` - returns llms.txt, so an agent that has never seen
+  Aksir learns the syntax in-band (also shipped as package data).
+- `aksir_check {source|path}` - ok, graph hash, node count, all
+  diagnostics with line numbers and hints in one pass.
+- `aksir_budget {source|path}` - budget report plus diagnostics.
+- `aksir_patch {path, patch, out?, dry_run?}` - delta patch with
+  mandatory provenance; rejected whole on stale base or checker
+  failure; writes back to `path` (or `out`) and appends to the
+  provenance log. `dry_run` validates and writes nothing.
+- `aksir_explain {path, node?}` - graph summary, or one node with
+  hash (the `expect` value patches need), edges, auth, provenance.
+- `aksir_build {path, out?, target?}` - ts/rust/wasm build, refused
+  while diagnostics exist; returns the written file list.
+
+Every result carries `content` (text) plus `structuredContent`.
+Input schemas are declared in `tools/list` with
+`additionalProperties: false`; unknown arguments are errors, in the
+same strict spirit as the parser. Path safety: tools only operate on
+paths the caller passes, and no shell is ever invoked. Limits: stdio
+transport only (no HTTP/SSE), tools only (no resources/prompts/
+sampling), one server process per client.

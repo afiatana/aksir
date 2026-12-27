@@ -1,0 +1,170 @@
+# Aksir — guide for LLM agents
+
+Aksir is an alpha, AI-native intermediate language: ONE semantic graph
+in a `.aks` file; the compiler checks capabilities, secret flow, and
+budgets, then generates backend + frontend (TypeScript, Rust, WASM)
+plus OpenAPI, MCP tools, typed client. Honest scope: an IR for
+agent-written CRUD that is safe to generate. GET/POST only, bearer
+role auth per api (none = public), no update/delete/path-params/
+pagination/relations yet. Budgets are build-time, not runtime.
+Robotics: simulated, never safety-certified.
+
+## File rules (strict: unknown = error, never ignored)
+
+- First line exactly `aksir 1`. One node per line. `#` starts a comment line.
+- Exactly one `app`. Names [A-Za-z_][A-Za-z0-9_]*, unique per kind,
+  not reserved. Id = kind.name. Duplicate ids/routes/fields: errors.
+- Paths: start with `/`, only [A-Za-z0-9/._~!$&()*+,=:@%-]. No quotes,
+  backticks, ${}, semicolons, whitespace, `//`, dot segments. A path is
+  data, never code.
+- `aksir check --json` reports ALL parse errors at once, line numbers +
+  hints (exit 2), then checker diagnostics (exit 1). Fix every line.
+
+## Syntax per node kind
+
+```text
+app <name> [budget { ... }] [cap { ... }]
+entity <Name> { <field>: <type> [label], ... }
+api <name> GET|POST <path> [<- <Type>] [-> <Type>] [uses <portName>] [auth { <role>, ... }] [cap { ... }] [budget { ... }]
+ui <name> <path> list <Entity> [fields { a, b }] [form <apiName>] [cap { ... }] [budget { ... }]
+port <name> GET|POST|PUT|PATCH|DELETE <https://url> [<- <Type>] [-> <Type>] [cap { ... }] [budget { ... }]
+sensor <name> <signal> float|int|bool [cap { ... }] [limit { <signal>: min..max }] [budget { ... }]
+actuator <name> <signal> float|int|bool [cap { ... }] limit { <signal>: min..max } [budget { ... }]
+control-loop <name> <N>hz reads <sensor> writes <actuator> safety { stop_distance_m: X, max_speed: Y } [cap { ... }] [budget { ... }]
+```
+
+Blocks: app/port {budget,cap}; api {budget,cap,auth};
+ui {budget,cap,fields}; sensor/actuator {budget,cap,limit};
+control-loop {budget,cap,safety}. Other blocks/trailing words:
+errors. Api GET/POST only; port any method, http(s), no credentials.
+
+Types: bool int float decimal money str str(min..max) uuid time bytes
+enum(a|b|c) [T] (list of primitive) T? (optional) EntityName (reference).
+Labels: public internal secret pii (default internal). secret/pii excluded
+from API/UI/OpenAPI/client, banned in ui fields and port inputs.
+
+## Capabilities (closed whitelist; db.raed is an error)
+
+db.read db.write api.read api.write net.egress fs.read fs.write
+device.read device.actuate
+
+Required: GET api db.read; POST api db.write; ui api.read (+api.write
+with form); port + api `uses` port net.egress; sensor device.read;
+actuator device.actuate. App cap { ... } = grant ceiling for all nodes.
+
+## Auth (api only; no auth block = public)
+
+`auth { admin, editor }`: roles [a-z][a-z0-9_-]*, unique; `auth { any }`
+= any authenticated caller, stands alone. Caller sends
+`Authorization: Bearer <token>`; token from env `AKSIR_TOKEN_<ROLE>`
+(shop-manager -> AKSIR_TOKEN_SHOP_MANAGER). Missing/invalid 401, valid
+token wrong role 403, role env unconfigured 503 fail-closed, never
+silently public. UI prompts, token in sessionStorage. No
+users/sessions/OAuth; one shared token per role.
+
+## Budgets (units mandatory, values normalized: 2s/req = 2000ms/req)
+
+Keys: ram/vram (kb|mb|gb), cpu (us/req|ms/req|s/req), latency (ms|s,
+`latency p95: 200ms`), token ($X/req), energy (mwh|wh). Unknown key/unit
+or bare number = error. Cpu summed along ui->api and api->port paths vs
+app bound, path named. No budget = budget-unknown.
+
+## Example: shop
+
+```aks
+aksir 1
+app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
+entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
+api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
+api createProduct POST /products <- Product -> Product cap { db.write } budget { cpu: 15ms/req }
+ui productsPage /products list Product fields { name, price } form createProduct cap { api.read, api.write }
+```
+
+`cost` accepted on POST, stored, never returned. Each ui node gets a page
+at its path (colliding with an api route -> /<uiName>.html; first also /).
+
+## Interop port example (call an external service)
+
+```aks
+aksir 1
+app shop budget { ram: 128mb, cpu: 50ms/req } cap { db.read, db.write, net.egress, api.read }
+entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
+entity Receipt { id: uuid, total: money, status: str(1..32) }
+api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
+api checkout POST /checkout <- Product -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
+port chargePayment POST https://payments.example.com/charge <- Receipt -> Receipt cap { net.egress } budget { cpu: 20ms/req }
+ui productsPage /products list Product fields { name, price } cap { api.read }
+```
+
+Handler validates, calls port (public fields only), then inserts;
+port failure = 502, no partial write; reply merged under `port`.
+URL override env AKSIR_PORT_CHARGE_PAYMENT_URL. Rust http ports
+only; WASM no port calls, auth enforced by generated host.mjs.
+
+## Example: robotics (simulation only)
+
+```aks
+aksir 1
+app rover budget { ram: 32mb, cpu: 50ms/req } cap { device.read, device.actuate }
+sensor lidar range_m float cap { device.read } budget { cpu: 2ms/req }
+actuator motor speed float cap { device.actuate } limit { speed: -1..1 }
+control-loop drive 20hz reads lidar writes motor safety { stop_distance_m: 0.5, max_speed: 0.8 } budget { cpu: 5ms/req }
+```
+
+Actuator needs limit; loop safety max_speed inside it. `aksir simulate`
+= deterministic twin, not safety certification.
+
+## Delta patches (edit, do not rewrite)
+
+```json
+{
+  "base": "sha256:<graph_hash from aksir check --json>",
+  "ops": [
+    {"op": "add", "node": "api.searchProducts",
+     "line": "api searchProducts GET /products/search -> [Product] cap { db.read } budget { cpu: 12ms/req }"},
+    {"op": "replace", "node": "api.listProducts",
+     "expect": "sha256:<current node hash from aksir explain --json>",
+     "line": "api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 8ms/req }"},
+    {"op": "remove", "node": "ui.oldPage", "expect": "sha256:<node hash>"}
+  ],
+  "provenance": {"agent": "<your model/tool>", "intent": "<why>", "tokens": 0}
+}
+```
+
+base must equal current graph hash or patch is rejected whole;
+replace/remove need current `expect` hash; provenance mandatory;
+patched graph must pass the checker. Applied patches append to
+<file>.aks.provenance.jsonl; `aksir explain` shows who/why.
+
+## CLI (--json everywhere; exit 0 ok, 1 diagnostics, 2 parse)
+
+```text
+aksir check app.aks --json        # all diagnostics, line numbers
+aksir budget app.aks --json
+aksir build app.aks --out dist    # TS server+UI+openapi/mcp/client
+aksir build app.aks --target rust # native zero-crate Rust
+aksir build app.aks --target wasm # WASM core + Node host
+aksir patch app.aks change.patch.json --out app2.aks
+aksir explain app.aks [api.listProducts] --json
+aksir simulate robot.aks --json
+aksir mcp  # stdio MCP server: llms/check/budget/patch/explain/build
+```
+
+Build/simulate refuse while diagnostics exist. MCP tools mirror
+the CLI; aksir_llms returns this file, aksir_patch takes dry_run.
+
+## Common mistakes
+
+- Missing `aksir 1` header (first line, exactly).
+- Duplicate api names: list + create on one path need different names.
+- Invented capabilities/budget keys/types/blocks/roles: vocabularies closed.
+- DELETE/PUT/PATCH api nodes: only GET (list) and POST (create) exist.
+- secret/pii in ui fields, or entity containing one as port input.
+- Budget without units (`cpu: 50`) or words (`cpu: fast`).
+- Missing required caps (db.read, api.write on form, net.egress x2).
+- auth on ui/entity/port, `auth { any, admin }`, uppercase roles.
+- Multi-line nodes or JSON/YAML. One node per line, always.
+- Rewriting whole file for a small change: send a delta patch.
+
+Grammar: docs/grammar.ebnf. Spec: docs/graph-ir-spec.md.
+https://github.com/afiatana/aksir (Apache-2.0, alpha).

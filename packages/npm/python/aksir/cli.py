@@ -1,4 +1,4 @@
-"""aksir CLI: check, budget, build, patch, simulate, explain."""
+"""aksir CLI: check, budget, build, patch, simulate, explain, mcp."""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ def _load(path: str):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("mcp", help="stdio MCP server (JSON-RPC, tools: "
+                   "llms/check/budget/patch/explain/build)")
     for name in ("check", "budget", "build", "patch", "simulate", "explain"):
         p = sub.add_parser(name)
         p.add_argument("file")
@@ -39,6 +41,10 @@ def main(argv: list[str] | None = None) -> int:
         if name == "explain":
             p.add_argument("node", nargs="?")
     args = ap.parse_args(argv)
+
+    if args.cmd == "mcp":
+        from .mcp import serve
+        return serve()
 
     try:
         graph = _load(args.file)

@@ -6,7 +6,7 @@ machine-readable diagnostic is the product.
 
 from __future__ import annotations
 
-from .parser import CAPABILITIES, Graph, Node
+from .parser import CAPABILITIES, Graph, Node, auth_roles_error
 
 _WRITE_METHODS = {"POST"}
 
@@ -39,6 +39,19 @@ def check(graph: Graph) -> list[dict]:
     # --- vocabulary / routes (defense in depth: parser rejects these
     # too, but a graph built programmatically must not slip through) ---
     for node in graph.nodes.values():
+        if "auth" in node.props:
+            if node.kind != "api":
+                diags.append(_diag(
+                    "AKS-AUTH-001", node,
+                    f"auth block is not allowed on a {node.kind} node",
+                    "auth is api-only: auth { admin } or auth { any }"))
+            else:
+                error = auth_roles_error(node.props.get("auth"))
+                if error:
+                    diags.append(_diag(
+                        "AKS-AUTH-001", node, error,
+                        "roles match [a-z][a-z0-9_-]*, are unique, and "
+                        "auth { any } stands alone"))
         for cap in node.props.get("cap", []):
             if cap not in CAPABILITIES:
                 diags.append(_diag(
