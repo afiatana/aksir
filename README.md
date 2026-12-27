@@ -10,6 +10,15 @@ run light on CPU, GPU, and low-memory devices.
 > Status: design phase. Nothing here is production-ready yet. Benchmarks,
 > not claims, will decide what Aksir is good at.
 
+## Install (v0.1.0 alpha)
+
+```sh
+pip install aksir     # PyPI: full CLI
+cargo install aksir   # crates.io: Rust parser/checker subset
+```
+
+npm package is prepared but not yet published (registry account pending).
+
 ## Why another language for AI?
 
 Existing AI-native languages optimize one axis each: token-minimal syntax,

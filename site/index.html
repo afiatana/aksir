@@ -520,9 +520,11 @@ h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.
 <section class="start-section" id="start">
 <div class="wrap">
 <h2>Start using Aksir today!</h2>
-<pre class="commands">git clone https://github.com/afiatana/aksir
+<pre class="commands">pip install aksir          # PyPI
+cargo install aksir        # crates.io
+git clone https://github.com/afiatana/aksir
 cd aksir
-python3 -m aksir check examples/shop.aks --json
+aksir check examples/shop.aks --json
 python3 -m aksir build examples/shop.aks --out dist
 python3 -m aksir build examples/shop.aks --target rust
 python3 -m aksir build examples/shop.aks --target wasm
