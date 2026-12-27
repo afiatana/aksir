@@ -69,3 +69,21 @@ Artifact size now beats the hand-written baseline. Idle RSS is at parity
 because both sides sit on the Node runtime floor (~82 MB); going below it
 requires the Phase 2 Rust/WASM or native target, not emitter tuning.
 That is the honest next lever for "light on low-memory devices".
+
+## Native Rust target (27 December 2026)
+
+`aksir build --target rust` emits a single-file, zero-crate Rust program
+(std TcpListener + FFI to system libsqlite3) from the same graph.
+Compiled with `rustc -O -C strip=symbols`, verified end to end
+(POST/GET/UI/422, secret field absent):
+
+| Axis | Rust target | TypeScript target | Hand-written baseline |
+|---|---|---|---|
+| Idle RSS | **4.2 MB** | 82.0–82.4 MB | 82.3–82.4 MB |
+| Binary / artifact | 462 KB binary | 3,078 B source | 3,503 B source |
+| GET latency (curl, 20 req) | p50 ~0.41 ms, p95 ~0.54 ms | p50 0.75–0.83 ms | p50 0.74–1.12 ms |
+
+Idle RAM drops ~20x below the Node floor. Honest limits: single-threaded
+accept loop, minimal JSON handling for the generated shapes only, links
+the system libsqlite3 (not fully static), Linux-tested only. WASM and
+cross-compiled edge builds are the next step, not yet done.

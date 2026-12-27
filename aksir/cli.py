@@ -9,6 +9,7 @@ import sys
 
 from .checker import budget_report, check
 from .codegen import build as codegen_build
+from .codegen_rust import build_rust
 from .parser import ParseError, parse
 from .patch import PatchError, apply_patch, serialize
 
@@ -27,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--json", action="store_true")
         if name == "build":
             p.add_argument("--out", default="dist")
+            p.add_argument("--target", default="ts", choices=["ts", "rust"])
         if name == "patch":
             p.add_argument("patch_file")
             p.add_argument("--out", required=True)
@@ -71,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
                   if args.json else
                   "build refused: checker diagnostics must be fixed first")
             return 1
-        files = codegen_build(graph, args.out)
+        files = (build_rust if args.target == 'rust' else codegen_build)(graph, args.out)
         print(json.dumps({"ok": True, "graph_hash": graph.hash,
                           "out": args.out, "files": files}, indent=2)
               if args.json else

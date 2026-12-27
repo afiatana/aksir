@@ -67,3 +67,16 @@ class CodegenTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RustTargetTest(unittest.TestCase):
+    def test_rust_target_emits_native_source(self):
+        from aksir.codegen_rust import build_rust
+        graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            files = build_rust(graph, tmp)
+            self.assertEqual(files, ["main.rs", "index.html", "graph.json"])
+            main_rs = pathlib.Path(tmp, "main.rs").read_text()
+            self.assertIn(graph.hash, main_rs)
+            self.assertNotIn('"cost\\":', main_rs.split("INSERT")[0]
+                             .split("SELECT")[-1])
