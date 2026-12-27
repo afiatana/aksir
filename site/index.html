@@ -47,6 +47,22 @@ pre{background:#0d1220;border:1px solid var(--line);border-radius:14px;padding:2
 ul.tick{color:var(--mut);padding-left:20px}ul.tick li{margin:8px 0}
 footer{border-top:1px solid var(--line);padding:44px 0;color:var(--mut);font-size:14px}
 footer .wrap{display:flex;gap:24px;flex-wrap:wrap;justify-content:space-between}
+
+.term{margin-top:44px;background:#0a0d16;border:1px solid var(--line);border-radius:14px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.45);text-align:left}
+.term-bar{display:flex;align-items:center;gap:8px;padding:11px 14px;background:#121828;border-bottom:1px solid var(--line)}
+.dot{width:12px;height:12px;border-radius:50%}.dot.r{background:#ff5f57}.dot.y{background:#febc2e}.dot.g{background:#28c840}
+.term-title{margin-left:8px;color:var(--mut);font:13px ui-monospace,monospace}
+.term-run{margin-left:auto;background:var(--acc);color:#14100a;border:none;font-weight:700;padding:6px 16px;border-radius:999px;cursor:pointer}
+.term-body{padding:18px;font:14px/1.75 ui-monospace,monospace;min-height:300px;white-space:pre-wrap;word-break:break-word}
+.term-body .p{color:var(--acc)}.term-body .ok{color:#3ddc84}.term-body .dim{color:var(--mut)}.term-body .err{color:#ff7b72}
+.term-input{display:flex;gap:8px;align-items:center;border-top:1px solid var(--line);padding:12px 18px;font:14px ui-monospace,monospace}
+.term-input span{color:var(--acc)}
+.term-input input{flex:1;background:transparent;border:none;outline:none;color:var(--fg);font:inherit}
+.term-hints{padding:0 18px 14px;color:var(--mut);font-size:13px}
+.term-hints button{background:var(--card);color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:4px 12px;margin:2px;cursor:pointer;font:12px ui-monospace,monospace}
+.term-hints button:hover{color:var(--acc)}
+.cursor{display:inline-block;width:8px;height:16px;background:var(--acc);vertical-align:-2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
 @media(max-width:640px){nav .links{display:none}.hero{padding:56px 0 48px}section{padding:48px 0}}
 </style>
 </head>
@@ -195,6 +211,41 @@ document.querySelectorAll(".tabs button").forEach(function(b){
     b.classList.add("on");document.getElementById(b.dataset.t).classList.add("on");
   });
 });
+
+var termBody=document.getElementById("termBody"),termInput=document.getElementById("termInput");
+var OUTPUTS={
+"aksir check examples/shop.aks --json":'<span class="ok">{"ok": true, "nodes": 5, "diagnostics": []}</span>\n<span class="dim">capabilities, budgets, and data flow verified in 3 ms</span>',
+"aksir build examples/shop.aks --out dist":'<span class="ok">built server.ts, index.html, graph.json, openapi.json, mcp-tools.json, client.ts</span>\n<span class="dim">artifact 3,078 B · secret field "cost" excluded everywhere</span>',
+"aksir build examples/shop.aks --target rust":'<span class="ok">built main.rs (zero crates) -> 462 KB binary</span>\n<span class="dim">idle RAM 4.2 MB · GET p50 0.41 ms</span>',
+"aksir build examples/shop.aks --target wasm":'<span class="ok">built app.wasm 72,719 B · linear memory 1.1 MB</span>\n<span class="dim">runs in browser, edge, and embedded hosts</span>',
+"aksir simulate examples/robot.aks --json":'<span class="ok">{"loop": "control-loop.drive", "violations": 0, "stopped_at": {"step": 180, "range_m": 0.5}}</span>\n<span class="dim">safety envelope held for all 200 steps</span>',
+"help":'<span class="dim">commands: aksir check | aksir build [--target rust|wasm] | aksir simulate | clear</span>'
+};
+function termPrint(html){termBody.innerHTML+=html+"\n";termBody.scrollTop=termBody.scrollHeight;}
+function termRun(cmd){
+  cmd=(cmd||"").trim();if(!cmd)return;
+  termPrint('<span class="p">$</span> '+cmd.replace(/</g,"&lt;"));
+  if(cmd==="clear"){termBody.innerHTML="";return;}
+  var out=OUTPUTS[cmd];
+  setTimeout(function(){termPrint(out||'<span class="err">unknown command — try: help</span>');},220);
+}
+document.getElementById("termRun").addEventListener("click",function(){termRun(termInput.value||"aksir check examples/shop.aks --json");termInput.value="";});
+termInput.addEventListener("keydown",function(e){if(e.key==="Enter"){termRun(termInput.value);termInput.value="";}});
+document.querySelectorAll(".term-hints button").forEach(function(b){b.addEventListener("click",function(){termRun(b.dataset.cmd);});});
+(function demo(){
+  var lines=["$ cat examples/shop.aks","aksir 1","app shop budget { ram: 128mb, cpu: 50ms/req }",
+  "entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }",
+  "api listProducts GET /products -> [Product] cap { db.read }",
+  "api createProduct POST /products <- Product -> Product cap { db.write }",
+  "ui productsPage /products list Product fields { name, price } form createProduct"];
+  var i=0;
+  function next(){
+    if(i<lines.length){termPrint((i===0?'<span class="p">$</span> '+lines[i].slice(2):lines[i]).replace(/</g,"&lt;").replace("&lt;-","&lt;-"));i++;setTimeout(next,i===1?500:260);}
+    else setTimeout(function(){termRun("aksir check examples/shop.aks --json");
+      setTimeout(function(){termPrint('<span class="dim">interactive terminal — type a command below or tap a hint</span> <span class="cursor"></span>');},600);},700);
+  }
+  next();
+})();
 </script>
 </body>
 </html>
