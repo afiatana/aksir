@@ -209,9 +209,32 @@ composed cpu budget along api -> port is checked against the app bound
 (AKS-BUDGET-001 with path). Every build target emits `openapi.json`,
 `mcp-tools.json`, and a typed `client.ts` beside the generated system,
 secret/pii fields excluded from all three. Example:
-`examples/shop-payments.aks`. Not yet generated: server-side invocation
-of the port from the using api handler - the port is currently a checked
-contract plus client/tool surface.
+`examples/shop-payments.aks`.
+
+Server-side invocation (implemented 28 December 2026): when an api
+`uses` a port, the generated handler calls the port during request
+handling, after validation and before the database insert, so a port
+failure leaves no partial write. The request body sent to the port is
+the created object projected to public fields only - secret/pii never
+egress. Response shape: non-GET apis return
+`{ ...created, port: <port response> }` (201); GET apis return
+`{ data: [...rows], port: <port response> }` (200). A non-JSON port
+response is embedded as a string. Port failure, non-2xx, or timeout
+returns `502 {"error":"port <name> failed"}` - no crash, no secret
+leak. Timeout is the port's `latency`/`latency_p95` budget in ms when
+declared, else 5000 ms. The port URL can be overridden per deployment
+with env `AKSIR_PORT_<PORT_NAME_SNAKE_UPPER>_URL`
+(e.g. `AKSIR_PORT_CHARGE_PAYMENT_URL`), which is also how tests point
+the handler at a local mock.
+
+Per-target limits, honestly: TypeScript uses `fetch` (http and https).
+The zero-crate Rust target speaks plain HTTP/1.1 over `TcpStream`
+(chunked responses decoded); an `https://` port there returns the
+clean 502 above - TLS would need a crate this target deliberately
+does not take. The WASM target does not invoke ports yet: it needs a
+host import for egress, which is not implemented; checker and build
+behavior are unchanged, and a WASM build of a port-using graph serves
+the api without the port call - do not rely on it for payments.
 
 ## Edge / robotics profile (Phase 4, implemented 27 December 2026)
 
