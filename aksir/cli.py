@@ -7,6 +7,7 @@ import json
 import sys
 
 from .checker import budget_report, check
+from .codegen import build as codegen_build
 from .parser import ParseError, parse
 
 
@@ -18,10 +19,12 @@ def _load(path: str):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("check", "budget"):
+    for name in ("check", "budget", "build"):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("--json", action="store_true")
+        if name == "build":
+            p.add_argument("--out", default="dist")
     args = ap.parse_args(argv)
 
     try:
@@ -41,6 +44,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     diags = check(graph)
+    if args.cmd == "build":
+        if diags:
+            print(json.dumps({"ok": False, "diagnostics": diags}, indent=2)
+                  if args.json else
+                  "build refused: checker diagnostics must be fixed first")
+            return 1
+        files = codegen_build(graph, args.out)
+        print(json.dumps({"ok": True, "graph_hash": graph.hash,
+                          "out": args.out, "files": files}, indent=2)
+              if args.json else
+              f"built {', '.join(files)} -> {args.out} (graph {graph.hash[:19]}...)")
+        return 0
     if args.json:
         print(json.dumps({"ok": not diags, "graph_hash": graph.hash,
                           "nodes": len(graph.nodes),

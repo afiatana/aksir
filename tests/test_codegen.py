@@ -1,0 +1,69 @@
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+import urllib.request
+
+from aksir.codegen import build
+from aksir.parser import parse
+
+EXAMPLES = pathlib.Path(__file__).parent.parent / "examples"
+
+
+class CodegenTest(unittest.TestCase):
+    def test_build_emits_backend_frontend_and_graph(self):
+        graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            files = build(graph, tmp)
+            self.assertEqual(files, ["server.ts", "index.html", "graph.json"])
+            server = (pathlib.Path(tmp) / "server.ts").read_text()
+            self.assertIn(graph.hash, server)
+            ui = (pathlib.Path(tmp) / "index.html").read_text()
+            self.assertNotIn("cost", ui)  # secret field never reaches UI
+
+    @unittest.skipUnless(shutil.which("node"), "node not available")
+    def test_generated_app_runs_end_to_end(self):
+        graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            build(graph, tmp)
+            env = {**os.environ, "PORT": "8793",
+                   "AKSIR_DB": str(pathlib.Path(tmp) / "test.db")}
+            proc = subprocess.Popen(
+                ["node", "server.ts"], cwd=tmp, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                deadline = time.time() + 10
+                while True:
+                    try:
+                        urllib.request.urlopen(
+                            "http://localhost:8793/products", timeout=1)
+                        break
+                    except Exception:
+                        if time.time() > deadline:
+                            raise
+                        time.sleep(0.2)
+                req = urllib.request.Request(
+                    "http://localhost:8793/products",
+                    data=json.dumps({"name": "Kopi", "price": 15000,
+                                     "cost": 9000}).encode(),
+                    headers={"content-type": "application/json"})
+                created = json.loads(urllib.request.urlopen(req).read())
+                self.assertEqual(created["name"], "Kopi")
+                self.assertNotIn("cost", created)  # secret excluded
+                rows = json.loads(urllib.request.urlopen(
+                    "http://localhost:8793/products").read())
+                self.assertEqual(len(rows), 1)
+                ui = urllib.request.urlopen(
+                    "http://localhost:8793/").read().decode()
+                self.assertIn("Create", ui)
+            finally:
+                proc.terminate()
+                proc.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main()
