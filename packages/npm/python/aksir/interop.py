@@ -143,7 +143,7 @@ def openapi(graph: Graph) -> dict:
             "description": "Role token from env AKSIR_TOKEN_<ROLE> on the "
                            "server; roles per operation in x-aksir-auth"}}
     return {"openapi": "3.1.0",
-            "info": {"title": app.name, "version": "0.2.0",
+            "info": {"title": app.name, "version": "0.3.0",
                      "x-aksir-graph": graph.hash},
             "paths": paths,
             "components": components}

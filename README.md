@@ -13,7 +13,7 @@ that run light on CPU and low-memory devices.
 > generate — strict parsing, checked budgets/capabilities, and generated
 > servers that validate input and do not crash on hostile bodies.
 
-## Install (v0.2.0 alpha)
+## Install (v0.3.0 alpha)
 
 ```sh
 pip install aksir     # PyPI: full CLI

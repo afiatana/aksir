@@ -32,7 +32,7 @@
     "type": "git",
     "url": "git+https://github.com/afiatana/aksir.git"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "scripts": {
     "prepack": "node ../../scripts/sync-npm.mjs"
   }
