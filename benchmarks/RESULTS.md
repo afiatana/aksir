@@ -87,3 +87,20 @@ Idle RAM drops ~20x below the Node floor. Honest limits: single-threaded
 accept loop, minimal JSON handling for the generated shapes only, links
 the system libsqlite3 (not fully static), Linux-tested only. WASM and
 cross-compiled edge builds are the next step, not yet done.
+
+## WASM target (27 December 2026)
+
+`aksir build --target wasm` emits a wasm32 module (whole backend core:
+routing, validation, secret exclusion, in-memory store) plus a
+zero-dependency host. Compiled
+`rustc --target wasm32-unknown-unknown -O -C opt-level=z -C lto=fat
+-C panic=abort -C strip=symbols --crate-type cdylib`, verified end to
+end through the host (POST/GET/UI/422, secret absent):
+
+- Module size: **72,719 B**; linear memory at instantiation: **1.1 MB**.
+- The Node host process RSS was ~66 MB - the host dominates, not the
+  module. On a browser, edge runtime, or embedded WASM host there is no
+  Node floor; that portability is the point of this target.
+- Honest limits: in-memory store only (persistence is a Phase 3 host
+  port), deterministic content-derived ids (no RNG in bare wasm32;
+  unguessable ids need a host port), single instance.

@@ -80,3 +80,17 @@ class RustTargetTest(unittest.TestCase):
             self.assertIn(graph.hash, main_rs)
             self.assertNotIn('"cost\\":', main_rs.split("INSERT")[0]
                              .split("SELECT")[-1])
+
+
+class WasmTargetTest(unittest.TestCase):
+    def test_wasm_target_emits_module_and_host(self):
+        from aksir.codegen_wasm import build_wasm
+        graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            files = build_wasm(graph, tmp)
+            self.assertEqual(files, ["main.rs", "host.mjs", "index.html",
+                                     "graph.json"])
+            self.assertIn("aksir_handle",
+                          pathlib.Path(tmp, "main.rs").read_text())
+            self.assertIn(graph.hash,
+                          pathlib.Path(tmp, "host.mjs").read_text())
