@@ -104,3 +104,45 @@ end through the host (POST/GET/UI/422, secret absent):
 - Honest limits: in-memory store only (persistence is a Phase 3 host
   port), deterministic content-derived ids (no RNG in bare wasm32;
   unguessable ids need a host port), single instance.
+
+## Cold-start multi-trial agent tokens (28 December 2026)
+
+Protocol: fresh API conversation per trial, only the task prompt (Aksir arm
+includes the syntax cheat sheet; its input tokens are counted). Same shop
+task both arms, temperature 0, validation by running the result
+(POST/GET, secret absent), max 2 repair rounds feeding the exact error
+back, all tokens incl. repairs from provider usage. Free OpenRouter
+models only: 5 of 7 probed were blocked (429 upstream rate-limit:
+intellect-4, glm-5.3, gemma-4-31b, gemma-4-26b; 404: nemotron-3-ultra).
+Two models ran, 3 trials per arm each (12 trials).
+
+| Model | Arm | Success | Median input | Median output | Median total |
+|---|---|---|---|---|---|
+| nemotron-3.5-lightning:free | Aksir | 2/3 | 1,170 | 7,409 | 8,579 |
+| nemotron-3.5-lightning:free | TS baseline | 2/3 | 240 | 9,803 | 10,043 |
+| flint-v1.1:free | Aksir | 3/3 | 300 | 3,077 | 3,377 |
+| flint-v1.1:free | TS baseline | 2/3 | 217 | 10,704 | 10,921 |
+
+Per-trial totals (success only): nemotron Aksir 10,340 / 6,817 vs
+baseline 9,657 / 10,429; flint Aksir 3,903 / 3,200 / 3,377 vs baseline
+10,457 / 11,385. Failures: nemotron Aksir 1 (missing magic header after
+repairs, 10,683 tokens spent); baseline 1 per model (single code block
+instead of two files, 30,465 and 25,081 tokens spent).
+
+Honest reading:
+
+- **Direction supported, magnitude model-dependent.** Median total tokens
+  were ~15% lower with Aksir on nemotron and ~69% lower on flint.
+  Output tokens were lower on both (~24% and ~71%).
+- **Reasoning verbosity dominates.** Both free models emit thousands of
+  reasoning tokens per round; the .aks source itself is ~100 tokens.
+  Savings come mostly from shorter generation + fewer repair rounds, not
+  from source size alone.
+- **Cheat sheet costs input** (300 vs 217 prompt tokens on flint; more
+  after repair rounds re-send history). Still small vs output savings.
+- **Aksir failure mode is syntax**: duplicate api node names and missing
+  magic header cost repair rounds on nemotron. A better cheat sheet
+  (distinct endpoint names example) or parser repair hints would cut this.
+- Small n (3/arm/model), free-tier models only, one task shape. Do not
+  quote a single percentage; quote the range with model named, or rerun
+  on stronger models before a public claim.
