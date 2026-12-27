@@ -30,7 +30,10 @@ def _hint_for(message: str) -> str:
         return ("auth is api-only: auth { admin } or auth { any }; roles "
                 "match [a-z][a-z0-9_-]*")
     if "unsupported api method" in m:
-        return "use GET (list) or POST (create); update/delete do not exist yet"
+        return "methods are GET, POST, PUT, PATCH, DELETE (uppercase)"
+    if "path parameter" in m or "{id}" in m:
+        return ("single/update/delete apis use a {id} path segment, "
+                "e.g. /products/{id}; list/create paths have none")
     if "unsafe" in m and "path" in m:
         return "use a plain path like /products or /products/search"
     if "budget" in m:
@@ -226,6 +229,60 @@ def _check_path(path: str, what: str, line: int) -> str:
     if "//" in path:
         raise ParseError(line, f"unsafe {what} path {path!r}: "
                                f"empty segments are not allowed")
+    return path
+
+
+_PARAM_SEG_RE = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+
+
+def path_params(path: str) -> list[str]:
+    """{name} path-parameter names in order (valid paths only)."""
+    out = []
+    for seg in path.split("/")[1:]:
+        m = _PARAM_SEG_RE.match(seg)
+        if m:
+            out.append(m.group(1))
+    return out
+
+
+def _check_api_path(path: str, method: str, line: int) -> str:
+    """Api path: literal segments or whole-segment {name} params.
+
+    Braces are only legal as a complete {name} segment - a path is
+    data, never code, so partial-brace or ${...} forms stay rejected.
+    Single/update/delete semantics key on {id}: PUT/PATCH/DELETE must
+    carry exactly that segment, GET may carry it (single) or not
+    (list), POST (create) carries none.
+    """
+    params = []
+    for seg in path.split("/")[1:]:
+        if "{" in seg or "}" in seg:
+            m = _PARAM_SEG_RE.match(seg)
+            if not m:
+                raise ParseError(
+                    line, f"unsafe api path {path!r}: path parameter "
+                          f"must be a whole segment like {{id}}")
+            params.append(m.group(1))
+        elif seg:
+            _check_path("/" + seg, "api", line)
+    if not path.startswith("/") or "//" in path or path != "/" and path.endswith("/"):
+        raise ParseError(line, f"unsafe api path {path!r}: empty segments "
+                               f"are not allowed")
+    if len(set(params)) != len(params):
+        raise ParseError(line, f"duplicate path parameter in {path!r}")
+    for name in params:
+        if name != "id":
+            raise ParseError(
+                line, f"unsupported path parameter {{{name}}} in "
+                      f"{path!r}: only {{id}} is implemented")
+    if method in ("PUT", "PATCH", "DELETE") and params != ["id"]:
+        raise ParseError(
+            line, f"{method} api requires a {{id}} path parameter, "
+                  f"e.g. /products/{{id}}, got {path!r}")
+    if method == "POST" and params:
+        raise ParseError(
+            line, f"POST (create) api must not have a path parameter, "
+                  f"got {path!r}")
     return path
 
 
@@ -449,7 +506,13 @@ def parse(source: str) -> Graph:
                     lineno, f"unknown node kind {kind!r}: valid kinds are "
                             f"app, entity, api, ui, port, sensor, actuator, "
                             f"control-loop")
-            head, blocks = _blocks(line, kind, lineno)
+            work = line
+            if kind == "api":
+                # Shield {name} path segments from block extraction;
+                # restored in the api branch, validated there.
+                work = re.sub(r"/\{([A-Za-z_][A-Za-z0-9_]*)\}",
+                              r"/__AKSIR_PARAM_\1__", line)
+            head, blocks = _blocks(work, kind, lineno)
             budget = (_parse_budget(blocks["budget"], lineno)
                       if "budget" in blocks else {})
             caps = _parse_caps(blocks["cap"], lineno) if "cap" in blocks else []
@@ -473,15 +536,16 @@ def parse(source: str) -> Graph:
                     raise ParseError(lineno, f"malformed api: {line}")
                 _check_name(m.group(1), "api", lineno)
                 method = m.group(2)
-                if method not in ("GET", "POST"):
+                if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
                     raise ParseError(
-                        lineno, f"unsupported api method {method!r}: only GET "
-                                f"and POST are implemented; PUT/PATCH/DELETE "
-                                f"are rejected instead of being silently "
-                                f"generated as inserts")
-                _check_path(m.group(3), "api", lineno)
+                        lineno, f"unsupported api method {method!r}: "
+                                f"implemented methods are GET, POST, PUT, "
+                                f"PATCH, DELETE (uppercase)")
+                path = re.sub(r"/__AKSIR_PARAM_([A-Za-z_][A-Za-z0-9_]*)__",
+                              r"/{\1}", m.group(3))
+                _check_api_path(path, method, lineno)
                 props = {
-                    "method": method, "path": m.group(3),
+                    "method": method, "path": path,
                     "input": m.group(4), "output": m.group(5),
                     "uses": m.group(6), "cap": caps, "budget": budget}
                 if "auth" in blocks:

@@ -6,9 +6,11 @@ machine-readable diagnostic is the product.
 
 from __future__ import annotations
 
-from .parser import CAPABILITIES, Graph, Node, auth_roles_error
+import re
 
-_WRITE_METHODS = {"POST"}
+from .parser import CAPABILITIES, Graph, Node, auth_roles_error, path_params
+
+_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def _diag(code: str, node: Node, rule: str, repair: str,
@@ -61,13 +63,52 @@ def check(graph: Graph) -> list[dict]:
                     + ", ".join(sorted(CAPABILITIES))))
     seen_routes: dict[tuple[str, str], Node] = {}
     for api in graph.by_kind("api"):
-        if api.props["method"] not in ("GET", "POST"):
+        method, path = api.props["method"], api.props["path"]
+        params = path_params(path)
+        if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
             diags.append(_diag(
                 "AKS-METHOD-001", api,
-                f"unsupported api method {api.props['method']!r}",
-                "only GET and POST are implemented; PUT/PATCH/DELETE "
-                "are rejected, not generated as inserts"))
-        route = (api.props["method"], api.props["path"])
+                f"unsupported api method {method!r}",
+                "implemented methods are GET, POST, PUT, PATCH, DELETE"))
+        elif method in ("PUT", "PATCH", "DELETE") and params != ["id"]:
+            diags.append(_diag(
+                "AKS-METHOD-002", api,
+                f"{method} api requires a {{id}} path parameter",
+                "use a path like /products/{id}"))
+        elif method == "POST" and params:
+            diags.append(_diag(
+                "AKS-METHOD-002", api,
+                "POST (create) api must not have a path parameter",
+                "drop the {id} segment; the server assigns ids"))
+        elif any(name != "id" for name in params):
+            diags.append(_diag(
+                "AKS-METHOD-002", api,
+                f"unsupported path parameter in {path!r}",
+                "only {id} is implemented"))
+        # Input/output shape per method (entity apis).
+        inp, out = api.props.get("input"), api.props.get("output")
+        out_ref = _entity_ref(out)
+        if out_ref in entities or _entity_ref(inp) in entities:
+            shape = None
+            if method == "GET" and params and (inp or not out
+                                               or out.startswith("[")):
+                shape = "GET single needs -> Entity and no input"
+            elif method == "GET" and not params and out                     and not out.startswith("["):
+                shape = "GET list needs -> [Entity] (single needs {id})"
+            elif method == "POST" and (
+                    _entity_ref(inp) not in entities
+                    or out_ref not in entities):
+                shape = "POST needs <- Entity -> Entity"
+            elif method in ("PUT", "PATCH") and (
+                    _entity_ref(inp) not in entities
+                    or out_ref != _entity_ref(inp)):
+                shape = f"{method} needs <- Entity -> Entity (same entity)"
+            elif method == "DELETE" and inp:
+                shape = "DELETE takes no input body"
+            if shape:
+                diags.append(_diag("AKS-METHOD-002", api, shape,
+                                   "match the CRUD shapes in llms.txt"))
+        route = (method, re.sub(r"\{[^}]+\}", "{}", path))
         if route in seen_routes:
             diags.append(_diag(
                 "AKS-ROUTE-001", api,

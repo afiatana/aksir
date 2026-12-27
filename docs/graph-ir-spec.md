@@ -242,7 +242,8 @@ failure leaves no partial write. The request body sent to the port is
 the created object projected to public fields only - secret/pii never
 egress. Response shape: non-GET apis return
 `{ ...created, port: <port response> }` (201); GET apis return
-`{ data: [...rows], port: <port response> }` (200). A non-JSON port
+`{ data: [...rows], total, limit, offset, port: <port response> }`
+for lists (200), `{ ...row, port }` for single/update. A non-JSON port
 response is embedded as a string. Port failure, non-2xx, or timeout
 returns `502 {"error":"port <name> failed"}` - no crash, no secret
 leak. Timeout is the port's `latency`/`latency_p95` budget in ms when
@@ -291,9 +292,12 @@ ignored. Unknown node kinds, blocks, budget keys/units, capabilities
 `net.egress`, `fs.read`, `fs.write`, `device.read`, `device.actuate`),
 field types, and data labels are rejected. Budget values are normalized
 at parse time (`cpu: 2s/req` is 2000ms/req and busts a 50ms bound;
-`cpu: fast` is malformed). Api methods are GET/POST only - PUT, PATCH,
-and DELETE are rejected until implemented, never generated as inserts.
-Api/ui paths accept only `/` plus `[A-Za-z0-9._~!$&()*+,=:@%-]`; quotes,
+`cpu: fast` is malformed). Api methods are GET, POST, PUT, PATCH, DELETE (see CRUD section);
+anything else, and PUT/PATCH/DELETE without a `{id}` segment, is
+rejected, never generated as an insert.
+Api paths accept literal segments of `[A-Za-z0-9._~!$&()*+,=:@%-]`
+plus whole-segment `{id}` parameters; ui paths are literal only.
+Quotes,
 backticks, `${...}`, semicolons, dot segments, and whitespace are
 rejected, and codegen additionally escapes every interpolated literal.
 
@@ -396,3 +400,46 @@ same strict spirit as the parser. Path safety: tools only operate on
 paths the caller passes, and no shell is ever invoked. Limits: stdio
 transport only (no HTTP/SSE), tools only (no resources/prompts/
 sampling), one server process per client.
+
+## CRUD basics (implemented 28 December 2026)
+
+```aks
+api listProducts GET /products -> [Product] cap { db.read }
+api createProduct POST /products <- Product -> Product auth { admin } cap { db.write }
+api getProduct GET /products/{id} -> Product cap { db.read }
+api updateProduct PUT /products/{id} <- Product -> Product auth { admin } cap { db.write }
+api patchProduct PATCH /products/{id} <- Product -> Product auth { admin } cap { db.write }
+api deleteProduct DELETE /products/{id} -> Product auth { admin } cap { db.write }
+```
+
+Example: `examples/shop-crud.aks`. Semantics, identical on the
+TypeScript, Rust, and WASM targets:
+
+- `{id}` is the only path parameter (whole segment, URL-decoded;
+  other `{name}` params are parse errors). Literal routes win over
+  `{id}` routes (`/products/search` is not an id). When the entity
+  `id` field is `uuid`, a malformed id is `422`, a missing row `404`.
+- PUT is a full update (same required-field validation as create;
+  omitted optional/secret fields become null). PATCH updates only
+  provided fields; unknown fields and empty patches are `422`.
+  Secret/pii fields are updatable but never returned. DELETE
+  answers `200 {"deleted": true}` (chosen over 204 so generated
+  clients always parse JSON); deleting a missing row is `404`.
+  Auth applies exactly as on POST.
+- List endpoints paginate: `?limit=&offset=`, defaults limit 50,
+  offset 0; limit is clamped to 500; non-numeric, negative, or
+  limit < 1 is `422`. Response envelope is
+  `{data, total, limit, offset}` on every target (a breaking change
+  from the bare array of v0.2.0; the generated UI and client use the
+  envelope). Port-using lists add a `port` key.
+- Checker: PUT/PATCH/DELETE require `{id}` and `db.write`, GET
+  single requires `db.read` and `-> Entity`, GET list `-> [Entity]`,
+  PUT/PATCH `<- Entity -> Entity` (same entity), DELETE no input
+  (AKS-METHOD-002, AKS-CAP-001). OpenAPI carries path/query
+  parameters and the envelope schema; MCP tool schemas carry
+  `id`/`limit`/`offset`; `client.ts` gets `id` arguments,
+  `Page<T>` list returns, and limit/offset options.
+- Not in scope yet: relations/foreign keys, primary-key or NOT NULL
+  constraints beyond field types, other path parameters, filtering,
+  sorting. WASM storage stays in-memory; secret fields are validated
+  on update there but, as before, never stored in the module.

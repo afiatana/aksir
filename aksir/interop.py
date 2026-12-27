@@ -72,13 +72,45 @@ def openapi(graph: Graph) -> dict:
         if api.props.get("auth"):
             op["x-aksir-auth"] = api.props["auth"]
             op["security"] = [{"bearerAuth": []}]
+        params = []
+        if "{id}" in api.props["path"]:
+            params.append({"name": "id", "in": "path", "required": True,
+                           "schema": {"type": "string", "format": "uuid"}})
+        if api.props["method"] == "GET" and "{id}" not in api.props["path"] \
+                and (api.props.get("output") or "").startswith("["):
+            params += [
+                {"name": "limit", "in": "query", "required": False,
+                 "schema": {"type": "integer", "minimum": 1,
+                            "maximum": 500, "default": 50},
+                 "description": "page size, clamped to 500"},
+                {"name": "offset", "in": "query", "required": False,
+                 "schema": {"type": "integer", "minimum": 0,
+                            "default": 0}}]
+        if params:
+            op["parameters"] = params
         body = _ref(api.props.get("input"), entities)
         if body:
             op["requestBody"] = {"required": True, "content": {
                 "application/json": {"schema": body}}}
         out = _ref(api.props.get("output"), entities)
-        op["responses"] = {"200": {"description": "ok", **(
+        if api.props["method"] == "GET" and out and \
+                (api.props.get("output") or "").startswith("["):
+            out = {"type": "object", "properties": {
+                "data": out,
+                "total": {"type": "integer"},
+                "limit": {"type": "integer"},
+                "offset": {"type": "integer"}},
+                "required": ["data", "total", "limit", "offset"]}
+        if api.props["method"] == "DELETE":
+            out = {"type": "object", "properties": {
+                "deleted": {"type": "boolean"}},
+                "required": ["deleted"]}
+        code = "201" if api.props["method"] == "POST" else "200"
+        op["responses"] = {code: {"description": "ok", **(
             {"content": {"application/json": {"schema": out}}} if out else {})}}
+        if "{id}" in api.props["path"]:
+            op["responses"]["404"] = {"description": "no such id"}
+            op["responses"]["422"] = {"description": "invalid id or body"}
         if api.props.get("auth"):
             op["responses"]["401"] = {"description": "missing or invalid "
                                       "bearer token"}
@@ -109,6 +141,20 @@ def mcp_tools(graph: Graph) -> dict:
         ref = (node.props.get("input") or "").strip("[]?")
         schema = (_schema(entities[ref]) if ref in entities
                   else {"type": "object", "properties": {}})
+        if node.kind == "api" and "{id}" in node.props.get("path", ""):
+            schema = {"type": "object",
+                      "properties": {"id": {"type": "string",
+                                            "format": "uuid"},
+                                     **schema.get("properties", {})},
+                      "required": ["id"]}
+        if node.kind == "api" and node.props.get("method") == "GET" \
+                and "{id}" not in node.props.get("path", "") \
+                and (node.props.get("output") or "").startswith("["):
+            schema = {"type": "object", "properties": {
+                "limit": {"type": "integer", "minimum": 1,
+                          "maximum": 500, "default": 50},
+                "offset": {"type": "integer", "minimum": 0,
+                           "default": 0}}}
         tools.append({
             "name": node.name,
             "description": (f"{node.props['method']} "
@@ -133,21 +179,40 @@ def client_ts(graph: Graph) -> str:
             for f, s in _public_fields(ent).items())
         lines.append(f"export interface {name} {{ {fields} }}")
     lines.append('const base = process.env.AKSIR_BASE ?? "http://localhost:8787";')
-    lines.append("export interface AksirOptions { token?: string }")
+    lines.append("export interface AksirOptions { token?: string; "
+                 "limit?: number; offset?: number }")
+    lines.append("export interface Page<T> { data: T[]; total: number; "
+                 "limit: number; offset: number }")
     for node in graph.by_kind("api") + graph.by_kind("port"):
         url = (node.props.get("path") if node.kind == "api"
                else node.props.get("url"))
-        url_expr = (f"base + {json.dumps(url)}" if node.kind == "api"
-                    else json.dumps(url))
         inp = (node.props.get("input") or "").strip("[]?")
         out = (node.props.get("output") or "").strip("[]?")
-        out_ts = (f"{out}[]" if (node.props.get("output") or "").startswith("[")
-                  else out or "unknown")
-        arg = f"input: {inp}" if inp in entities else ""
+        is_list = (node.props.get("output") or "").startswith("[")
+        if node.kind == "api" and node.props["method"] == "DELETE":
+            out_ts = "{ deleted: boolean }"
+        elif is_list:
+            out_ts = f"Page<{out}>"
+        else:
+            out_ts = out or "unknown"
+        args = []
+        if node.kind == "api" and "{id}" in url:
+            args.append("id: string")
+        if inp in entities:
+            args.append(f"input: {inp}")
         if node.kind == "api":
-            # Token option (or AKSIR_TOKEN env) for auth-declared apis.
-            # Ports never receive it: they are external services.
-            arg = (arg + ", " if arg else "") + "opts?: AksirOptions"
+            args.append("opts?: AksirOptions")
+        url_expr = (f"base + {json.dumps(url)}" if node.kind == "api"
+                    else json.dumps(url))
+        if node.kind == "api" and "{id}" in url:
+            url_expr = (f"base + {json.dumps(url.split('{id}')[0])} + "
+                        f"encodeURIComponent(id) + "
+                        f"{json.dumps(url.split('{id}')[1])}")
+        if node.kind == "api" and is_list and node.props["method"] == "GET":
+            url_expr = (f"({url_expr}) + \"?limit=\" + "
+                        f"(opts?.limit ?? 50) + \"&offset=\" + "
+                        f"(opts?.offset ?? 0)")
+        if node.kind == "api":
             content_type = ('"content-type": "application/json", '
                             if inp in entities else "")
             headers = ('headers: { ' + content_type +
@@ -159,9 +224,10 @@ def client_ts(graph: Graph) -> str:
         else:
             body = (', body: JSON.stringify(input), '
                     'headers: {"content-type": "application/json"}'
-                    if arg else "")
+                    if inp in entities else "")
         lines.append(
-            f"export async function {node.name}({arg}): Promise<{out_ts}> {{\n"
+            f"export async function {node.name}({', '.join(args)}): "
+            f"Promise<{out_ts}> {{\n"
             f'  const r = await fetch({url_expr}, '
             f'{{ method: {json.dumps(node.props["method"])}{body} }});\n'
             f'  if (!r.ok) throw new Error({json.dumps(node.name + ": ")} + r.status);\n'

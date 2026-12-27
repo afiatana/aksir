@@ -201,7 +201,7 @@ def _type_check_js(fname: str, spec: dict) -> str:
     return 'typeof v==="string"'  # entity reference: id string
 
 
-def _validate_js(ent: dict) -> list[str]:
+def _validate_js(ent: dict, partial: bool = False) -> list[str]:
     """Strict validation: exact types, no coercion, unknown keys 422."""
     lines = []
     known = [f for f in ent["fields"] if f != "id"]
@@ -212,7 +212,8 @@ def _validate_js(ent: dict) -> list[str]:
         if fname == "id":
             continue
         access = f'b[{js_str(fname)}]'
-        required = not spec["optional"] and spec["label"] not in ("secret", "pii")
+        required = (not partial and not spec["optional"]
+                    and spec["label"] not in ("secret", "pii"))
         check = _type_check_js(fname, spec)
         if required:
             lines.append(
@@ -244,21 +245,63 @@ def _pub_js(fname: str, spec: dict) -> str:
     return f'{access}??null'
 
 
-def _row_fix_js(ent: dict) -> str:
+def _row_fix_js(ent: dict, var: str = "rows") -> str:
     """Convert stored bool/list columns back to JSON types after SELECT."""
     fixes = []
     for fname in ent["public_fields"]:
         spec = ent["fields"][fname]
         if spec["type"] == "bool":
             fixes.append(
-                f'for(const r of rows)if(r[{js_str(fname)}]!==null)'
+                f'for(const r of {var})if(r[{js_str(fname)}]!==null)'
                 f'r[{js_str(fname)}]=!!r[{js_str(fname)}];')
         elif spec["type"] == "list":
             fixes.append(
-                f'for(const r of rows)if(typeof r[{js_str(fname)}]==="string")'
+                f'for(const r of {var})if(typeof r[{js_str(fname)}]==="string")'
                 f'{{try{{r[{js_str(fname)}]=JSON.parse(r[{js_str(fname)}])}}'
                 f'catch{{r[{js_str(fname)}]=[]}}}}')
     return "".join(fixes)
+
+
+_UUID_JS = ("/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+            "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/")
+
+def _route_match_js(api) -> tuple[str, str]:
+    """(condition, param-extraction) for a possibly-parameterized path.
+
+    Literal segments compare exactly; {id} captures one segment,
+    URL-decoded. Malformed percent-encoding simply does not match.
+    """
+    path = api.props["path"]
+    if "{id}" not in path:
+        return (f'req.method==={js_str(api.props["method"])}'
+                f'&&url.pathname==={js_str(path)}'), ""
+    pattern = "^" + re.escape(path).replace(r"\{id\}", "([^/]+)") + "$"
+    regex = f'new RegExp({js_str(pattern)})'
+    cond = (f'req.method==={js_str(api.props["method"])}'
+            f'&&{regex}.test(url.pathname)')
+    extract = (f'let id;try{{id=decodeURIComponent('
+               f'url.pathname.match({regex})[1]);}}'
+               f'catch{{return send(422,{{error:"invalid id"}});}}')
+    return cond, extract
+
+
+def _id_check_js(ent: dict) -> str:
+    spec = ent["fields"].get("id")
+    if spec and spec["type"] == "uuid":
+        return (f'if(!{_UUID_JS}.test(id))'
+                f'return send(422,{{error:"invalid id"}});')
+    return ""
+
+
+_PAGINATION_JS = (
+    'let limit=50,offset=0;'
+    'for(const [k,v] of url.searchParams){'
+    'if(k!=="limit"&&k!=="offset")continue;'
+    'if(!/^\\d+$/.test(v))return send(422,{error:"invalid "+k});'
+    'if(k==="limit")limit=Number(v);else offset=Number(v);}'
+    'if(limit<1)return send(422,{error:"invalid limit"});'
+    'if(limit>500)limit=500;')
+
 
 
 def _migration_js(model: dict) -> str:
@@ -308,53 +351,150 @@ def _port_call_js(port, created_expr: str | None) -> str:
 
 def _handlers_js(graph: Graph, model: dict) -> list[str]:
     handlers = []
-    for api in graph.by_kind("api"):
-        ref = (api.props.get("output") or "").strip("[]?")
+    # Literal routes before {id} routes so /products/search is not
+    # captured as an id.
+    apis = sorted(graph.by_kind("api"),
+                  key=lambda a: "{id}" in a.props["path"])
+    for api in apis:
+        ref = (api.props.get("output") or api.props.get("input")
+               or "").strip("[]?")
         ent = model.get(ref)
         if ent is None:
             continue
+        method = api.props["method"]
         pub = ",".join(sql_ident(f) for f in ent["public_fields"])
         select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
-        cond = (f'if(req.method==={js_str(api.props["method"])}'
-                f'&&url.pathname==={js_str(api.props["path"])})')
+        cond, extract = _route_match_js(api)
         guard = _auth_guard_js(api)
-        if api.props["method"] == "GET":
-            rows = f'const rows=db.prepare({js_str(select)}).all();' \
-                   + _row_fix_js(ent)
-            port = port_for(graph, api)
+        port = port_for(graph, api)
+        single = "{id}" in api.props["path"]
+        if method == "GET" and not single:
+            count = f'SELECT COUNT(*) AS n FROM {sql_ident(ent["table"])}'
+            page = (f'{_PAGINATION_JS}'
+                    f'const total=db.prepare({js_str(count)}).get().n;'
+                    f'const rows=db.prepare({js_str(select + " LIMIT ? OFFSET ?")})'
+                    f'.all(limit,offset);' + _row_fix_js(ent))
             if port is None:
                 handlers.append(
-                    f'{cond}{{{guard}{rows}return send(200,rows);}}')
+                    f'if({cond}){{{guard}{page}'
+                    f'return send(200,{{data:rows,total,limit,offset}});}}')
             else:
                 handlers.append(
-                    f'{cond}{{{guard}{rows}{_port_call_js(port, None)}'
-                    f'return send(200,{{data:rows,port:portRes}});}}')
-        else:
-            all_fields = list(ent["fields"])
-            cols = ",".join(sql_ident(f) for f in all_fields)
-            marks = ",".join("?" * len(all_fields))
-            insert = (f'INSERT INTO {sql_ident(ent["table"])}({cols})'
-                      f'VALUES({marks})')
-            vals = ",".join(_bind_js(f, ent["fields"][f])
-                            for f in all_fields)
+                    f'if({cond}){{{guard}{page}{_port_call_js(port, None)}'
+                    f'return send(200,{{data:rows,total,limit,offset,'
+                    f'port:portRes}});}}')
+        elif method == "GET":
+            where = select + f' WHERE {sql_ident("id")}=?'
+            handlers.append(
+                f'if({cond}){{{guard}{extract}{_id_check_js(ent)}'
+                f'const row=db.prepare({js_str(where)}).get(id);'
+                f'if(!row)return send(404,{{error:"not found"}});'
+                f'const rows=[row];{_row_fix_js(ent)}'
+                + (f'{_port_call_js(port, "row")}'
+                   f'return send(200,{{...row,port:portRes}});}}'
+                   if port else 'return send(200,row);}'))
+        elif method == "DELETE":
+            delete = (f'DELETE FROM {sql_ident(ent["table"])} '
+                      f'WHERE {sql_ident("id")}=?')
+            exists = (f'SELECT {sql_ident("id")} FROM '
+                      f'{sql_ident(ent["table"])} WHERE {sql_ident("id")}=?')
+            port_call = ""
+            final = '{deleted:true}'
+            if port:
+                port_call = (f'const created={{id}};'
+                             + _port_call_js(port, "created"))
+                final = '{deleted:true,port:portRes}'
+            handlers.append(
+                f'if({cond}){{{guard}{extract}{_id_check_js(ent)}'
+                f'if(!db.prepare({js_str(exists)}).get(id))'
+                f'return send(404,{{error:"not found"}});{port_call}'
+                f'db.prepare({js_str(delete)}).run(id);'
+                f'return send(200,{final});}}')
+        else:  # POST create, PUT full update, PATCH partial update
+            partial = method == "PATCH"
+            body = "".join(_validate_js(ent, partial=partial))
+            if partial:
+                body += ('if(Object.keys(b).length===0)'
+                         'return send(422,{error:"empty patch"});')
             pub_obj = ",".join(
                 f'{js_str(f)}:{_pub_js(f, ent["fields"][f])}'
                 for f in ent["public_fields"])
-            body = "".join(_validate_js(ent))
-            port = port_for(graph, api)
+            if method == "POST":
+                all_fields = list(ent["fields"])
+                cols = ",".join(sql_ident(f) for f in all_fields)
+                marks = ",".join("?" * len(all_fields))
+                write = (f'INSERT INTO {sql_ident(ent["table"])}({cols})'
+                         f'VALUES({marks})')
+                vals = ",".join(_bind_js(f, ent["fields"][f])
+                                for f in all_fields)
+                pre = 'const id=randomUUID();'
+                status = 201
+            else:
+                fields = [f for f in ent["fields"] if f != "id"]
+                if partial:
+                    # Only provided fields update; bind list is built
+                    # at runtime from the validated body keys.
+                    write = None
+                    vals = None
+                else:
+                    sets = ",".join(f'{sql_ident(f)}=?' for f in fields)
+                    write = (f'UPDATE {sql_ident(ent["table"])} SET {sets} '
+                             f'WHERE {sql_ident("id")}=?')
+                    vals = ",".join(
+                        [_bind_js(f, ent["fields"][f]) for f in fields]
+                        + ["id"])
+                exists = (f'SELECT {sql_ident("id")} FROM '
+                          f'{sql_ident(ent["table"])} '
+                          f'WHERE {sql_ident("id")}=?')
+                pre = (f'{extract}{_id_check_js(ent)}'
+                       f'if(!db.prepare({js_str(exists)}).get(id))'
+                       f'return send(404,{{error:"not found"}});')
+                status = 200
             if port is None:
                 created = f'{{{pub_obj}}}'
                 port_call = ""
+                if partial:
+                    # Response = stored row after update (secret-free).
+                    created = "row"
             else:
                 created = f'{{...created,port:portRes}}'
                 port_call = (f'const created={{{pub_obj}}};'
                              + _port_call_js(port, "created"))
+                if partial:
+                    created = '{...row,port:portRes}'
+            if partial:
+                bind_map = "{" + ",".join(
+                    f'{js_str(f)}:{_bind_js(f, ent["fields"][f])}'
+                    for f in ent["fields"] if f != "id") + "}"
+                col_map = "{" + ",".join(
+                    f'{js_str(f)}:{js_str(sql_ident(f))}'
+                    for f in ent["fields"] if f != "id") + "}"
+                where = select + f' WHERE {sql_ident("id")}=?'
+                write_js = (
+                    f'const _binds={bind_map};const _cols={col_map};'
+                    f'const _keys=Object.keys(b);'
+                    f'db.prepare({js_str("UPDATE " + sql_ident(ent["table"]) + " SET ")}'
+                    f'+_keys.map(k=>_cols[k]+"=?").join(",")'
+                    f'+{js_str(" WHERE " + sql_ident("id") + "=?")})'
+                    f'.run(..._keys.map(k=>_binds[k]),id);'
+                    f'const row=db.prepare({js_str(where)}).get(id);'
+                    f'const rows=[row];{_row_fix_js(ent)}')
+                # Port call must precede the write; it needs the
+                # would-be public projection, built from b + id.
+                if port:
+                    write_js = port_call + write_js
+                    port_call = ""
+            else:
+                write_js = (f'db.prepare({js_str(write)}).run({vals});')
             handlers.append(
-                f'{cond}{{{guard}const b=await readBody(req,res);'
+                f'if({cond}){{{guard}'
+                + (pre if method != "POST" else "")
+                + f'const b=await readBody(req,res);'
                 f'if(b===null)return;'
-                f'{body}const id=randomUUID();{port_call}'
-                f'db.prepare({js_str(insert)}).run({vals});'
-                f'return send(201,{created});}}')
+                f'{body}'
+                + (pre if method == "POST" else "")
+                + f'{port_call}{write_js}'
+                f'return send({status},{created});}}')
     return handlers
 
 
@@ -422,6 +562,8 @@ def _page_html(graph: Graph, model: dict, ui) -> str:
     form_fields = [f for f in fields if f != "id"]
     list_node = next((a for a in graph.by_kind("api")
                       if a.props["method"] == "GET"
+                      and "{id}" not in a.props["path"]
+                      and (a.props.get("output") or "").startswith("[")
                       and (a.props.get("output") or "").strip("[]?")
                       == ui.props["entity"]), None)
     list_api = list_node.props["path"] if list_node else "/"

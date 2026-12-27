@@ -64,7 +64,7 @@ fn uuid(seed: &str) -> String {
     let h2 = h1.rotate_left(32) ^ 0x9e3779b97f4a7c15;
     format!("{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
             h1 as u32, (h1 >> 32) as u16, (h1 >> 48) & 0xfff,
-            h2 & 0xfff, h2 >> 12)
+            h2 & 0xfff, (h2 >> 12) & 0xffff_ffff_ffff)
 }
 #[no_mangle]
 pub extern "C" fn aksir_alloc(len: usize) -> *mut u8 {
@@ -85,6 +85,54 @@ pub extern "C" fn aksir_handle(ptr: *const u8, len: usize) -> u64 {
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, out_len); }
     ((out_ptr as u64) << 32) | out_len as u64
 }
+
+fn url_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else { out.push(b[i]); i += 1; }
+    }
+    String::from_utf8(out).ok()
+}
+fn match_id(pattern: &str, path: &str) -> Option<String> {
+    let p: Vec<&str> = pattern.split('/').collect();
+    let a: Vec<&str> = path.split('/').collect();
+    if p.len() != a.len() { return None; }
+    let mut id = None;
+    for (x, y) in p.iter().zip(a.iter()) {
+        if *x == "{id}" {
+            if y.is_empty() { return None; }
+            id = Some(url_decode(y)?);
+        } else if x != y { return None; }
+    }
+    id
+}
+fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| {
+        if [8, 13, 18, 23].contains(&i) { *c == b'-' }
+        else { c.is_ascii_hexdigit() }
+    })
+}
+fn pagination(query: &str) -> Option<(usize, usize)> {
+    let (mut limit, mut offset) = (50usize, 0usize);
+    for pair in query.split('&') {
+        if pair.is_empty() { continue; }
+        let (k, v) = pair.split_once('=')?;
+        if k != "limit" && k != "offset" { continue; }
+        if v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let n: usize = v.parse().ok()?;
+        if k == "limit" { limit = n; } else { offset = n; }
+    }
+    if limit < 1 { return None; }
+    Some((limit.min(500), offset))
+}
 fn reply(code: u32, body: &str) -> String {
     format!("{}\napplication/json\n{}", code, body)
 }
@@ -101,39 +149,96 @@ def _handlers(graph: Graph, model: dict) -> str:
     for name in model:
         stores.append(f'static STORE_{name.upper()}: Mutex<Vec<String>> '
                       f'= Mutex::new(Vec::new());')
-    for api in graph.by_kind("api"):
-        ref = (api.props.get("output") or "").strip("[]?")
+    apis = sorted(graph.by_kind("api"),
+                  key=lambda a: "{id}" in a.props["path"])
+    for api in apis:
+        ref = (api.props.get("output") or api.props.get("input")
+               or "").strip("[]?")
         ent = model.get(ref)
         if ent is None:
             continue
         store = f"STORE_{ref.upper()}"
-        cond = (f'if method == {rust_str(api.props["method"])} '
-                f'&& path == {rust_str(api.props["path"])}')
-        if api.props["method"] == "GET":
-            arms.append(f'''
-    {cond} {{
-        let rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
-        return reply(200, &format!("[{{}}]", rows.join(",")));
-    }}''')
+        method, path = api.props["method"], api.props["path"]
+        single = "{id}" in path
+        if single:
+            cond = (f'if method == {rust_str(method)} '
+                    f'&& match_id({rust_str(path)}, path).is_some()')
+            extract = (f'let id = match_id({rust_str(path)}, path)'
+                       f'.unwrap_or_default();')
+            if ent["fields"].get("id", {}).get("type") == "uuid":
+                extract += (' if !is_uuid(&id) { '
+                            + _err422("invalid id") + ' }')
         else:
+            cond = (f'if method == {rust_str(method)} '
+                    f'&& path == {rust_str(path)}')
+            extract = ""
+        if method == "GET" and not single:
+            arms.append(f"""
+    {cond} {{
+        let (limit, offset) = match pagination(query) {{
+            Some(v) => v,
+            None => {{ {_err422("invalid limit/offset")} }}
+        }};
+        let rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
+        let total = rows.len();
+        let page: Vec<&String> = rows.iter().skip(offset).take(limit)
+            .collect();
+        let data = page.iter().map(|r| r.as_str())
+            .collect::<Vec<_>>().join(",");
+        return reply(200, &format!(
+            "{{{{\\"data\\":[{{}}],\\"total\\":{{}},\\"limit\\":{{}},\\"offset\\":{{}}}}}}",
+            data, total, limit, offset));
+    }}""")
+        elif method == "GET":
+            arms.append(f"""
+    {cond} {{
+        {extract}
+        let rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
+        match rows.iter().find(|r| get_str(r, "id").as_deref()
+                == Some(id.as_str())) {{
+            Some(row) => return reply(200, row),
+            None => return reply(404,
+                "{{\\"error\\":\\"not found\\"}}"),
+        }}
+    }}""")
+        elif method == "DELETE":
+            arms.append(f"""
+    {cond} {{
+        {extract}
+        let mut rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
+        let before = rows.len();
+        rows.retain(|r| get_str(r, "id").as_deref()
+            != Some(id.as_str()));
+        if rows.len() == before {{
+            return reply(404, "{{\\"error\\":\\"not found\\"}}");
+        }}
+        return reply(200, "{{\\"deleted\\":true}}");
+    }}""")
+        else:
+            partial = method == "PATCH"
             checks = []
             known = [f for f in ent["fields"] if f != "id"]
             known_rs = ", ".join(rust_str(k) for k in known)
             checks.append(
                 f'if !body_keys_ok(body,&[{known_rs}]) '
                 f'{{ {_err422("request body must be a JSON object with known fields only")} }}')
+            if partial:
+                checks.append(
+                    'if parse_fields(body).map(|f| f.is_empty())'
+                    '.unwrap_or(true) { ' + _err422("empty patch") + ' }')
             for fname, spec in ent["fields"].items():
                 if fname == "id":
                     continue
                 code, _bind, _rtype = _field_check(
-                    fname, spec,
+                    fname, spec, partial=partial,
                     err_stmt=_err422(
                         f"{fname} has the wrong type or is missing"))
                 checks.append(code)
             parts = ", ".join(_pub_part(f, ent["fields"][f])
                               for f in ent["public_fields"])
             created_expr = 'format!("{{{}}}", [' + parts + '].join(","))'
-            arms.append(f'''
+            if method == "POST":
+                arms.append(f"""
     {cond} {{
         {"".join(checks)}
         let id = uuid(body);
@@ -141,19 +246,73 @@ def _handlers(graph: Graph, model: dict) -> str:
         {store}.lock().unwrap_or_else(|e| e.into_inner())
             .push(row.clone());
         return reply(201, &row);
-    }}''')
-    return "\n".join(stores) + "\nfn handle(input: &str) -> String {" + f'''
+    }}""")
+            elif method == "PUT":
+                arms.append(f"""
+    {cond} {{
+        {extract}
+        {"".join(checks)}
+        let row = {created_expr};
+        let mut rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
+        match rows.iter_mut().find(|r| get_str(r, "id").as_deref()
+                == Some(id.as_str())) {{
+            Some(slot) => {{ *slot = row.clone(); }}
+            None => return reply(404,
+                "{{\\"error\\":\\"not found\\"}}"),
+        }}
+        return reply(200, &row);
+    }}""")
+            else:  # PATCH merge provided public fields into stored row
+                public_rs = ", ".join(
+                    rust_str(f) for f in ent["public_fields"] if f != "id")
+                arms.append(f"""
+    {cond} {{
+        {extract}
+        {"".join(checks)}
+        let mut rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = match rows.iter_mut().find(|r|
+                get_str(r, "id").as_deref() == Some(id.as_str())) {{
+            Some(s) => s,
+            None => return reply(404,
+                "{{\\"error\\":\\"not found\\"}}"),
+        }};
+        let mut merged = parse_fields(slot).unwrap_or_default();
+        if let Some(fields) = parse_fields(body) {{
+            for (k, v) in fields {{
+                if [{public_rs}].contains(&k.as_str()) {{
+                    if let Some(pair) = merged.iter_mut()
+                            .find(|(mk, _)| *mk == k) {{
+                        pair.1 = v;
+                    }} else {{
+                        merged.push((k, v));
+                    }}
+                }}
+            }}
+        }}
+        // Normalize bool/list raw values are already JSON; secret/pii
+        // keys were validated above and are never stored here.
+        let row = format!("{{{{{{}}}}}}", merged.iter()
+            .map(|(k, v)| format!("\\"{{}}\\":{{}}", esc(k), v))
+            .collect::<Vec<_>>().join(","));
+        *slot = row.clone();
+        return reply(200, &row);
+    }}""")
+    return "\n".join(stores) + "\nfn handle(input: &str) -> String {" + f"""
     let (head, body) = input.split_once('\\n').unwrap_or((input, ""));
     if body.len() > {BODY_LIMIT} {{
         return reply(413, "{{\\"error\\":\\"request body too large\\"}}");
     }}
     let mut parts = head.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/").split('?').next().unwrap_or("/");
-''' + "\n".join(arms) + '''
+    let raw_path = parts.next().unwrap_or("/");
+    let (path, query) = match raw_path.split_once('?') {{
+        Some((p, q)) => (p, q),
+        None => (raw_path, ""),
+    }};
+""" + "\n".join(arms) + """
     reply(404, "{\\"error\\":\\"not found\\"}")
 }
-'''
+"""
 
 
 def _host(graph: Graph, model: dict) -> str:
@@ -167,7 +326,14 @@ def _host(graph: Graph, model: dict) -> str:
     auth_check = ""
     if auth_routes:
         auth_check = """
-    const _roles = AUTH_ROUTES[req.method + " " + url.pathname];
+    const _roles = Object.entries(AUTH_ROUTES).find(([k]) => {
+      const [m, p] = k.split(" ");
+      if (m !== req.method) return false;
+      const ps = p.split("/"), as = url.pathname.split("/");
+      return ps.length === as.length &&
+        ps.every((seg, i) => seg === "{id}" ? as[i].length > 0
+                                           : seg === as[i]);
+    })?.[1];
     if (_roles) {
       const _a = authCheck(req, _roles);
       if (_a) return send(_a, JSON.stringify({ error: _a === 503
@@ -228,7 +394,7 @@ createServer((req, res) => {{
     }});
     req.on("end", () => {{
       try {{
-        const r = handle(req.method, url.pathname,
+        const r = handle(req.method, url.pathname + url.search,
                          Buffer.concat(chunks).toString("utf8"));
         send(r.code, r.body, r.ctype);
       }} catch (e) {{

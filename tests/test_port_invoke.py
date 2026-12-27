@@ -130,7 +130,9 @@ class TypeScriptPortInvokeTest(unittest.TestCase):
             self.assertIn("chargePayment", body["error"])
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/products", timeout=5) as r:
-                self.assertEqual(json.loads(r.read()), [])
+                page = json.loads(r.read())
+                self.assertEqual(page["data"], [])
+                self.assertEqual(page["total"], 0)
 
 
 RUSTC = shutil.which("rustc") or str(

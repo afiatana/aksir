@@ -40,7 +40,8 @@ npm package is prepared but not yet published (registry account pending).
   yet, and one shared token per role. Example: `examples/shop-auth.aks`.
 - **Codegen.** TypeScript (Node, zero dependencies), native Rust
   (zero crates), and WASM targets from the same graph: list/create APIs
-  (GET/POST only), one page per UI node, SQLite schema with additive
+  (full CRUD: GET list/single, POST, PUT, PATCH, DELETE on `{id}`
+  paths, paginated lists), one page per UI node, SQLite schema with additive
   startup migration (new columns only), typed interop ports with
   server-side invocation, plus OpenAPI, MCP tool definitions, and a
   typed client. Generated servers size-cap and strictly type-validate
@@ -83,8 +84,8 @@ Claude Code one-liner: `claude mcp add aksir -- aksir mcp`.
 
 - Users, passwords, sessions, OAuth/OIDC, token expiry/rotation, and
   per-user identity/audit — today auth is shared bearer role tokens only.
-- Real-app basics: primary keys/constraints beyond types, relations,
-  update/delete, path parameters, pagination.
+- Real-app basics beyond CRUD: primary keys/constraints beyond types,
+  relations, filtering/sorting, path parameters other than `{id}`.
 - A custom-logic escape hatch (typed node pointing at hand-written code)
   so systems are not capped at simple CRUD.
 - Runtime budget enforcement, realtime channels, ROS 2/DDS/MQTT

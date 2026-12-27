@@ -41,8 +41,10 @@ api             = "api" , name , api-method , path ,
                   [ "uses" , name ] ,
                   [ auth-block ] , [ cap-block ] , [ budget-block ] ;
                 (* no auth-block = public endpoint *)
-api-method      = "GET" | "POST" ;
-                (* PUT/PATCH/DELETE are parse errors, by design *)
+api-method      = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" ;
+                (* PUT/PATCH/DELETE require a {id} path segment;
+                   POST forbids one; GET with {id} = single,
+                   without = paginated list. Shapes in spec. *)
 
 ui              = "ui" , name , path , "list" , name ,
                   [ fields-block ] , [ "form" , name ] ,
@@ -125,7 +127,11 @@ type-ref        = name | "[" , name , "]" | name , "?" ;
 
 name            = letter-or-underscore , { letter | digit | "_" } ;
 uppercase-name  = uppercase , { letter | digit | "_" } ;
-path            = "/" , { path-char } ;
+path            = "/" , { path-char | id-param } ;
+id-param        = "{id}" ;
+                (* api paths only, whole segment; the only path
+                   parameter implemented. Partial-brace forms,
+                   ${...}, and other {name} params are errors. *)
 path-char       = letter | digit | "/" | "." | "_" | "~" | "!"
                 | "$" | "&" | "(" | ")" | "*" | "+" | "," | "="
                 | ":" | "@" | "%" | "-" ;
@@ -180,7 +186,12 @@ unit            = letter , { letter | "/" } ;
    - duplicate method+path routes / ui paths         (AKS-ROUTE-001)
    - auth block api-only, roles well-formed/unique,
      "any" stands alone                              (AKS-AUTH-001)
-   - api method GET/POST, capability whitelist
-     (defense in depth for programmatic graphs)      (AKS-METHOD-001,
+   - api method in GET/POST/PUT/PATCH/DELETE, capability
+     whitelist (defense in depth)                    (AKS-METHOD-001,
                                                         AKS-CAP-003)
+   - CRUD shape: PUT/PATCH/DELETE need {id} + db.write,
+     POST has no path param, GET single -> Entity,
+     GET list -> [Entity], PUT/PATCH <- Entity ->
+     Entity (same), DELETE no input                  (AKS-METHOD-002,
+                                                        AKS-CAP-001)
 *)

@@ -58,7 +58,8 @@ class CodegenTest(unittest.TestCase):
                 self.assertNotIn("cost", created)  # secret excluded
                 rows = json.loads(urllib.request.urlopen(
                     "http://localhost:8793/products").read())
-                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows["total"], 1)
+                self.assertEqual(len(rows["data"]), 1)
                 ui = urllib.request.urlopen(
                     "http://localhost:8793/").read().decode()
                 self.assertIn("Create", ui)

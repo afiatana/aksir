@@ -74,7 +74,11 @@ class ParserStrictTest(unittest.TestCase):
             parse(src)
 
     def test_unsupported_methods_rejected_not_inserted(self):
-        for method in ("DELETE", "PUT", "PATCH", "delete"):
+        # Lowercase/unknown methods are parse errors; PUT/PATCH/DELETE
+        # without a {id} segment are too (never generated as inserts).
+        for method in ("delete", "FETCH", "OPTIONS"):
+            self.reject(f"api d {method} /x/{{id}} -> P cap {{ db.write }}")
+        for method in ("DELETE", "PUT", "PATCH"):
             self.reject(f"api d {method} /x -> [P] cap {{ db.write }}")
 
     def test_path_injection_rejected(self):
@@ -162,7 +166,7 @@ class TypeScriptHardeningTest(unittest.TestCase):
             self.assertIs(json.loads(body)["active"], True)
             code, body = request(port, "GET", "/items")
             self.assertEqual(code, 200)
-            self.assertIs(json.loads(body)[0]["active"], True)
+            self.assertIs(json.loads(body)["data"][0]["active"], True)
             self.assertIsNone(proc.poll())
 
     def test_body_size_limit_413(self):
@@ -201,7 +205,7 @@ class TypeScriptHardeningTest(unittest.TestCase):
             port, _proc = self.run_server(tmp, db_name="old.db")
             code, body = request(port, "GET", "/items")
             self.assertEqual(code, 200)
-            rows = json.loads(body)
+            rows = json.loads(body)["data"]
             self.assertEqual(rows[0]["name"], "Legacy")
             self.assertIsNone(rows[0]["active"])
             code, _ = request(
@@ -242,7 +246,7 @@ class RustHardeningTest(unittest.TestCase):
                 self.assertEqual(code, 422, raw)
             code, body = request(port, "GET", "/items")
             self.assertEqual(code, 200)
-            self.assertEqual(json.loads(body)[0]["name"], "Legacy")
+            self.assertEqual(json.loads(body)["data"][0]["name"], "Legacy")
             code, body = request(
                 port, "POST", "/items",
                 json.dumps({"name": "New", "active": True,

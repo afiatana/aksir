@@ -125,6 +125,76 @@ fn respond(stream: &mut std::net::TcpStream, code: u32, ctype: &str, body: &str)
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
 }
+fn url_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+fn match_id(pattern: &str, path: &str) -> Option<String> {
+    let p: Vec<&str> = pattern.split('/').collect();
+    let a: Vec<&str> = path.split('/').collect();
+    if p.len() != a.len() { return None; }
+    let mut id = None;
+    for (x, y) in p.iter().zip(a.iter()) {
+        if *x == "{id}" {
+            if y.is_empty() { return None; }
+            id = Some(url_decode(y)?);
+        } else if x != y {
+            return None;
+        }
+    }
+    id
+}
+fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| {
+        if [8, 13, 18, 23].contains(&i) { *c == b'-' }
+        else { c.is_ascii_hexdigit() }
+    })
+}
+fn pagination(query: &str) -> Option<(i64, i64)> {
+    let (mut limit, mut offset) = (50i64, 0i64);
+    for pair in query.split('&') {
+        if pair.is_empty() { continue; }
+        let (k, v) = pair.split_once('=')?;
+        if k != "limit" && k != "offset" { continue; }
+        if v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let n: i64 = v.parse().ok()?;
+        if k == "limit" { limit = n; } else { offset = n; }
+    }
+    if limit < 1 { return None; }
+    Some((limit.min(500), offset))
+}
+enum Bind { Text(String), Num(f64), Bool(bool), Null }
+fn bind_all(stmt: *mut c_void, binds: &[Bind]) {
+    unsafe {
+        for (i, b) in binds.iter().enumerate() {
+            let idx = (i + 1) as c_int;
+            match b {
+                Bind::Text(x) => {
+                    let c = CString::new(x.as_str()).unwrap_or_default();
+                    sqlite3_bind_text(stmt, idx, c.as_ptr(), -1, TRANSIENT);
+                }
+                Bind::Num(x) => { sqlite3_bind_double(stmt, idx, *x); }
+                Bind::Bool(x) => { sqlite3_bind_int64(stmt, idx, *x as i64); }
+                Bind::Null => { sqlite3_bind_null(stmt, idx); }
+            }
+        }
+    }
+}
 '''
 
 
@@ -263,14 +333,14 @@ def _err422(message: str) -> str:
 
 
 def _field_check(fname: str, spec: dict,
-                 err_stmt: str | None = None) -> tuple[str, str, str]:
+                 err_stmt: str | None = None, partial: bool = False) -> tuple[str, str, str]:
     """(check code, bind kind, rust type) for one non-id field.
 
     Required fields bind a plain value; optional or secret/pii fields
     bind Option<T> (absent or explicit null -> None -> SQL NULL).
     """
     t = spec["type"]
-    optional = spec["optional"] or spec["label"] in ("secret", "pii")
+    optional = partial or spec["optional"] or spec["label"] in ("secret", "pii")
     key = rust_str(fname)
     err = err_stmt or _err422(f"{fname} has the wrong type or is missing")
     if t in ("str", "enum", "uuid", "time", "bytes") or \
@@ -352,77 +422,125 @@ def _pub_part(fname: str, spec: dict) -> str:
     return f'format!("{key}:\\"{{}}\\"", esc(&v_{fname}))'
 
 
+def _row_builder(ent: dict) -> str:
+    """Rust code building `row` JSON string from current stmt row."""
+    cols = []
+    for i, f in enumerate(ent["public_fields"]):
+        sep = "," if i else ""
+        key = json.dumps(f)
+        t = ent["fields"][f]["type"]
+        if t in ("money", "int", "float", "decimal"):
+            value = f'sqlite3_column_double(stmt,{i})'
+            cols.append(
+                f'if sqlite3_column_type(stmt,{i})==5 '
+                f'{{row.push_str({rust_str(sep + key + ":null")});}} '
+                f'else {{row.push_str(&format!('
+                f'{rust_str(sep + key + ":{}")},{value}));}}')
+        elif t == "bool":
+            cols.append(
+                f'if sqlite3_column_type(stmt,{i})==5 '
+                f'{{row.push_str({rust_str(sep + key + ":null")});}} '
+                f'else {{row.push_str(&format!('
+                f'{rust_str(sep + key + ":{}")},'
+                f'sqlite3_column_double(stmt,{i})!=0.0));}}')
+        elif t == "list":
+            cols.append(
+                f'if sqlite3_column_type(stmt,{i})==5 '
+                f'{{row.push_str({rust_str(sep + key + ":null")});}} '
+                f'else {{row.push_str(&format!('
+                f'{rust_str(sep + key + ":{}")},'
+                f'col_text(stmt,{i})));}}')
+        else:
+            quoted_fmt = rust_str(sep + key + ':"{}"')
+            cols.append(
+                f'if sqlite3_column_type(stmt,{i})==5 '
+                f'{{row.push_str({rust_str(sep + key + ":null")});}} '
+                f'else {{row.push_str(&format!('
+                f'{quoted_fmt},'
+                f'esc(&col_text(stmt,{i}))));}}')
+    return "\n".join(cols)
+
+
+def _port_rs(port, body_arg: str) -> str:
+    has_body = port.props["method"] not in ("GET", "DELETE")
+    arg = body_arg if has_body else "None"
+    return f"""
+            let port_url = std::env::var({rust_str(port_env_var(port))})
+                .unwrap_or_else(|_| {rust_str(port.props['url'])}.to_string());
+            let port_res = match port_call({rust_str(port.props['method'])},
+                    &port_url, {arg}, {port_timeout_ms(port)}) {{
+                Ok(r) => port_json(&r),
+                Err(_) => return respond(&mut stream, 502,
+                    "application/json",
+                    {rust_str(json.dumps({"error": "port " + port.name + " failed"}))}),
+            }};"""
+
+
 def _handlers(graph: Graph, model: dict) -> str:
     out = []
-    for api in graph.by_kind("api"):
-        ref = (api.props.get("output") or "").strip("[]?")
+    apis = sorted(graph.by_kind("api"),
+                  key=lambda a: "{id}" in a.props["path"])
+    for api in apis:
+        ref = (api.props.get("output") or api.props.get("input")
+               or "").strip("[]?")
         ent = model.get(ref)
         if ent is None:
             continue
         method, path = api.props["method"], api.props["path"]
-        cond = (f'if method == {rust_str(method)} '
-                f'&& path == {rust_str(path)}')
-        if method == "GET":
-            cols = []
-            for i, f in enumerate(ent["public_fields"]):
-                sep = "," if i else ""
-                key = json.dumps(f)
-                t = ent["fields"][f]["type"]
-                if t in ("money", "int", "float", "decimal"):
-                    value = f'sqlite3_column_double(stmt,{i})'
-                    cols.append(
-                        f'if sqlite3_column_type(stmt,{i})==5 '
-                        f'{{row.push_str({rust_str(sep + key + ":null")});}} '
-                        f'else {{row.push_str(&format!('
-                        f'{rust_str(sep + key + ":{}")},{value}));}}')
-                elif t == "bool":
-                    cols.append(
-                        f'if sqlite3_column_type(stmt,{i})==5 '
-                        f'{{row.push_str({rust_str(sep + key + ":null")});}} '
-                        f'else {{row.push_str(&format!('
-                        f'{rust_str(sep + key + ":{}")},'
-                        f'sqlite3_column_double(stmt,{i})!=0.0));}}')
-                elif t == "list":
-                    cols.append(
-                        f'if sqlite3_column_type(stmt,{i})==5 '
-                        f'{{row.push_str({rust_str(sep + key + ":null")});}} '
-                        f'else {{row.push_str(&format!('
-                        f'{rust_str(sep + key + ":{}")},'
-                        f'col_text(stmt,{i})));}}')
-                else:
-                    quoted_fmt = rust_str(sep + key + ':"{}"')
-                    cols.append(
-                        f'if sqlite3_column_type(stmt,{i})==5 '
-                        f'{{row.push_str({rust_str(sep + key + ":null")});}} '
-                        f'else {{row.push_str(&format!('
-                        f'{quoted_fmt},'
-                        f'esc(&col_text(stmt,{i}))));}}')
-            body = "\n".join(cols)
-            pub = ",".join(sql_ident(f) for f in ent["public_fields"])
-            select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
-            port = port_for(graph, api)
+        single = "{id}" in path
+        if single:
+            cond = (f'if method == {rust_str(method)} '
+                    f'&& match_id({rust_str(path)}, &path).is_some()')
+            extract = (f'let id = match_id({rust_str(path)}, &path)'
+                       f'.unwrap_or_default();')
+            if ent["fields"].get("id", {}).get("type") == "uuid":
+                extract += (' if !is_uuid(&id) { return respond('
+                            '&mut stream,422,"application/json",'
+                            '"{\\"error\\":\\"invalid id\\"}"); }')
+        else:
+            cond = (f'if method == {rust_str(method)} '
+                    f'&& path == {rust_str(path)}')
+            extract = ""
+        pub = ",".join(sql_ident(f) for f in ent["public_fields"])
+        select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
+        port = port_for(graph, api)
+        guard = _auth_guard_rs(api)
+        if method == "GET" and not single:
+            count = f'SELECT COUNT(*) FROM {sql_ident(ent["table"])}'
             if port is None:
-                get_tail = ('return respond(&mut stream, 200, '
-                            '"application/json", &rows);')
+                tail = ('let merged = format!("{{\\"data\\":{},'
+                        '\\"total\\":{},\\"limit\\":{},'
+                        '\\"offset\\":{}}}", rows, total, limit, offset);'
+                        'return respond(&mut stream, 200, '
+                        '"application/json", &merged);')
+                port_call = ""
             else:
-                get_tail = f'''
-            let port_url = std::env::var({rust_str(port_env_var(port))})
-                .unwrap_or_else(|_| {rust_str(port.props['url'])}.to_string());
-            match port_call({rust_str(port.props['method'])}, &port_url, None,
-                    {port_timeout_ms(port)}) {{
-                Ok(r) => {{
-                    let merged = format!("{{\\"data\\":{{}},\\"port\\":{{}}}}",
-                                         rows, port_json(&r));
-                    return respond(&mut stream, 200, "application/json",
-                                   &merged);
-                }}
-                Err(_) => return respond(&mut stream, 502,
+                port_call = _port_rs(port, "None")
+                tail = ('let merged = format!("{{\\"data\\":{},'
+                        '\\"total\\":{},\\"limit\\":{},'
+                        '\\"offset\\":{},\\"port\\":{}}}", '
+                        'rows, total, limit, offset, port_res);'
+                        'return respond(&mut stream, 200, '
+                        '"application/json", &merged);')
+            out.append(f"""
+        {cond} {{{guard}
+            let (limit, offset) = match pagination(&query) {{
+                Some(v) => v,
+                None => return respond(&mut stream,422,
                     "application/json",
-                    {rust_str(json.dumps({"error": "port " + port.name + " failed"}))}),
-            }}'''
-            out.append(f'''
-        {cond} {{{_auth_guard_rs(api)}
-            let stmt = prepare({rust_str(select)});
+                    "{{\\"error\\":\\"invalid limit/offset\\"}}"),
+            }};
+            let stmt = prepare({rust_str(count)});
+            let total = unsafe {{
+                let t = if sqlite3_step(stmt) == 100 {{
+                    sqlite3_column_double(stmt, 0) as i64 }} else {{ 0 }};
+                sqlite3_finalize(stmt); t
+            }};
+            let stmt = prepare({rust_str(select + " LIMIT ? OFFSET ?")});
+            unsafe {{
+                sqlite3_bind_int64(stmt, 1, limit);
+                sqlite3_bind_int64(stmt, 2, offset);
+            }}
             let mut rows = String::from("[");
             let mut first = true;
             unsafe {{
@@ -430,74 +548,283 @@ def _handlers(graph: Graph, model: dict) -> str:
                     if !first {{ rows.push(','); }}
                     first = false;
                     let mut row = String::from("{{");
-                    {body}
+                    {_row_builder(ent)}
                     row.push('}}');
                     rows.push_str(&row);
                 }}
                 sqlite3_finalize(stmt);
             }}
-            rows.push(']');
-            {get_tail}
-        }}''')
-        else:
+            rows.push(']');{port_call}
+            {tail}
+        }}""")
+        elif method == "GET":
+            where = select + f' WHERE {sql_ident("id")}=?'
+            if port is None:
+                tail = ('return respond(&mut stream, 200, '
+                        '"application/json", &row);')
+                port_call = ""
+            else:
+                port_call = _port_rs(port, "Some(&row)")
+                tail = ('let merged = format!("{},\\"port\\":{}}}", '
+                        '&row[..row.len()-1], port_res);'
+                        'return respond(&mut stream, 200, '
+                        '"application/json", &merged);')
+            out.append(f"""
+        {cond} {{{guard}
+            {extract}
+            let stmt = prepare({rust_str(where)});
+            unsafe {{
+                let c = CString::new(id.as_str()).unwrap_or_default();
+                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
+            }}
+            let mut row = String::new();
+            unsafe {{
+                if sqlite3_step(stmt) == 100 {{
+                    row = String::from("{{");
+                    {_row_builder(ent)}
+                    row.push('}}');
+                }}
+                sqlite3_finalize(stmt);
+            }}
+            if row.is_empty() {{
+                return respond(&mut stream, 404, "application/json",
+                               "{{\\"error\\":\\"not found\\"}}");
+            }}{port_call}
+            {tail}
+        }}""")
+        elif method == "DELETE":
+            exists = (f'SELECT {sql_ident("id")} FROM '
+                      f'{sql_ident(ent["table"])} WHERE {sql_ident("id")}=?')
+            delete = (f'DELETE FROM {sql_ident(ent["table"])} '
+                      f'WHERE {sql_ident("id")}=?')
+            if port is None:
+                port_call, final = "", '"{\\"deleted\\":true}"'
+            else:
+                port_call = ('let created = format!("{{\\"id\\":'
+                             '\\"{}\\"}}", esc(&id));'
+                             + _port_rs(port, "Some(&created)"))
+                final = ('&format!("{{\\"deleted\\":true,'
+                         '\\"port\\":{}}}", port_res)')
+            out.append(f"""
+        {cond} {{{guard}
+            {extract}
+            let stmt = prepare({rust_str(exists)});
+            let found = unsafe {{
+                let c = CString::new(id.as_str()).unwrap_or_default();
+                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
+                let f = sqlite3_step(stmt) == 100;
+                sqlite3_finalize(stmt); f
+            }};
+            if !found {{
+                return respond(&mut stream, 404, "application/json",
+                               "{{\\"error\\":\\"not found\\"}}");
+            }}{port_call}
+            let stmt = prepare({rust_str(delete)});
+            unsafe {{
+                let c = CString::new(id.as_str()).unwrap_or_default();
+                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
+                sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+            }}
+            return respond(&mut stream, 200, "application/json", {final});
+        }}""")
+        else:  # POST / PUT / PATCH
+            partial = method == "PATCH"
             checks, binds = [], []
             known = [f for f in ent["fields"] if f != "id"]
             known_rs = ", ".join(rust_str(k) for k in known)
             checks.append(
                 f'if !body_keys_ok(&body,&[{known_rs}]) '
                 f'{{ {_err422("request body must be a JSON object with known fields only")} }}')
-            for idx, (fname, spec) in enumerate(ent["fields"].items(),
-                                                start=1):
+            if partial:
+                checks.append(
+                    'if parse_fields(&body).map(|f| f.is_empty())'
+                    '.unwrap_or(true) { '
+                    + _err422("empty patch") + ' }')
+            field_codes = {}
+            for fname, spec in ent["fields"].items():
                 if fname == "id":
-                    binds.append(
-                        f'{{let c=CString::new(id.as_str())'
-                        f'.unwrap_or_default();'
-                        f'sqlite3_bind_text(stmt,{idx},c.as_ptr(),-1,'
-                        f'TRANSIENT);}}')
                     continue
-                code, bind, _rtype = _field_check(fname, spec)
+                code, bind, _rtype = _field_check(
+                    fname, spec, partial=partial)
+                field_codes[fname] = (code, bind)
                 checks.append(code)
-                binds.append(_bind_code(fname, spec, bind, idx))
-            all_fields = list(ent["fields"])
-            cols = ",".join(sql_ident(f) for f in all_fields)
-            marks = ",".join("?" * len(all_fields))
-            insert = (f'INSERT INTO {sql_ident(ent["table"])}({cols})'
-                      f'VALUES({marks})')
             parts = ", ".join(_pub_part(f, ent["fields"][f])
                               for f in ent["public_fields"])
-            created_expr = 'format!("{{{}}}", [' + parts + '].join(","))'
-            port = port_for(graph, api)
-            if port is None:
-                port_call = ""
-                final_expr = "created"
-            else:
-                has_body = port.props["method"] not in ("GET", "DELETE")
-                body_arg = "Some(&created)" if has_body else "None"
-                port_call = f'''
-            let port_url = std::env::var({rust_str(port_env_var(port))})
-                .unwrap_or_else(|_| {rust_str(port.props['url'])}.to_string());
-            let port_res = match port_call({rust_str(port.props['method'])},
-                    &port_url, {body_arg}, {port_timeout_ms(port)}) {{
-                Ok(r) => port_json(&r),
-                Err(_) => return respond(&mut stream, 502,
-                    "application/json",
-                    {rust_str(json.dumps({"error": "port " + port.name + " failed"}))}),
-            }};'''
-                final_expr = ('format!("{},\\"port\\":{}}}", '
-                              '&created[..created.len()-1], port_res)')
-            out.append(f'''
-        {cond} {{{_auth_guard_rs(api)}
-            {"".join(checks)}
-            let id = uuid();
-            let created = {created_expr};{port_call}
-            let stmt = prepare({rust_str(insert)});
+            if method == "POST":
+                for idx, (fname, spec) in enumerate(
+                        ent["fields"].items(), start=1):
+                    if fname == "id":
+                        binds.append(
+                            f'{{let c=CString::new(id.as_str())'
+                            f'.unwrap_or_default();'
+                            f'sqlite3_bind_text(stmt,{idx},c.as_ptr(),-1,'
+                            f'TRANSIENT);}}')
+                    else:
+                        binds.append(_bind_code(
+                            fname, spec, field_codes[fname][1], idx))
+                all_fields = list(ent["fields"])
+                cols = ",".join(sql_ident(f) for f in all_fields)
+                marks = ",".join("?" * len(all_fields))
+                write_sql = (f'INSERT INTO {sql_ident(ent["table"])}'
+                             f'({cols})VALUES({marks})')
+                pre = 'let id = uuid();'
+                status = 201
+                created_expr = ('format!("{{{}}}", [' + parts
+                                + '].join(","))')
+                write_js = f"""
+            let stmt = prepare({rust_str(write_sql)});
             unsafe {{
                 {"".join(binds)}
                 sqlite3_step(stmt);
                 sqlite3_finalize(stmt);
+            }}"""
+            elif method == "PUT":
+                fields = [f for f in ent["fields"] if f != "id"]
+                for idx, fname in enumerate(fields, start=1):
+                    binds.append(_bind_code(
+                        fname, ent["fields"][fname],
+                        field_codes[fname][1], idx))
+                binds.append(
+                    f'{{let c=CString::new(id.as_str())'
+                    f'.unwrap_or_default();'
+                    f'sqlite3_bind_text(stmt,{len(fields) + 1},'
+                    f'c.as_ptr(),-1,TRANSIENT);}}')
+                sets = ",".join(f'{sql_ident(f)}=?' for f in fields)
+                write_sql = (f'UPDATE {sql_ident(ent["table"])} SET {sets} '
+                             f'WHERE {sql_ident("id")}=?')
+                exists = (f'SELECT {sql_ident("id")} FROM '
+                          f'{sql_ident(ent["table"])} '
+                          f'WHERE {sql_ident("id")}=?')
+                pre = extract + f"""
+            let stmt = prepare({rust_str(exists)});
+            let found = unsafe {{
+                let c = CString::new(id.as_str()).unwrap_or_default();
+                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
+                let f = sqlite3_step(stmt) == 100;
+                sqlite3_finalize(stmt); f
+            }};
+            if !found {{
+                return respond(&mut stream, 404, "application/json",
+                               "{{\\"error\\":\\"not found\\"}}");
+            }}"""
+                status = 200
+                created_expr = ('format!("{{{}}}", [' + parts
+                                + '].join(","))')
+                write_js = f"""
+            let stmt = prepare({rust_str(write_sql)});
+            unsafe {{
+                {"".join(binds)}
+                sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+            }}"""
+            else:  # PATCH: dynamic SET from provided fields only
+                exists = (f'SELECT {sql_ident("id")} FROM '
+                          f'{sql_ident(ent["table"])} '
+                          f'WHERE {sql_ident("id")}=?')
+                pre = extract + f"""
+            let stmt = prepare({rust_str(exists)});
+            let found = unsafe {{
+                let c = CString::new(id.as_str()).unwrap_or_default();
+                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
+                let f = sqlite3_step(stmt) == 100;
+                sqlite3_finalize(stmt); f
+            }};
+            if !found {{
+                return respond(&mut stream, 404, "application/json",
+                               "{{\\"error\\":\\"not found\\"}}");
+            }}"""
+                status = 200
+                arms = []
+                for fname, spec in ent["fields"].items():
+                    if fname == "id":
+                        continue
+                    bind = field_codes[fname][1]
+                    if bind == "text":
+                        value = (f'v_{fname}.clone().map(Bind::Text)'
+                                 f'.unwrap_or(Bind::Null)')
+                    elif bind == "bool":
+                        value = (f'v_{fname}.map(Bind::Bool)'
+                                 f'.unwrap_or(Bind::Null)')
+                    else:
+                        value = (f'v_{fname}.map(Bind::Num)'
+                                 f'.unwrap_or(Bind::Null)')
+                    arms.append(
+                        f'if has_key(&body,{rust_str(fname)}) {{ '
+                        f'sets.push({rust_str(sql_ident(fname) + "=?")}); '
+                        f'binds.push({value}); }}')
+                where = select + f' WHERE {sql_ident("id")}=?'
+                created_expr = 'row.clone()'
+                write_js = f"""
+            let mut sets: Vec<&str> = Vec::new();
+            let mut binds: Vec<Bind> = Vec::new();
+            {"".join(arms)}
+            binds.push(Bind::Text(id.clone()));
+            let sql = format!("UPDATE {{}} SET {{}} WHERE {{}}=?",
+                {rust_str(sql_ident(ent["table"]))}, sets.join(","),
+                {rust_str(sql_ident("id"))});
+            let stmt = prepare(&sql);
+            bind_all(stmt, &binds);
+            unsafe {{ sqlite3_step(stmt); sqlite3_finalize(stmt); }}
+            let stmt = prepare({rust_str(where)});
+            unsafe {{
+                let c = CString::new(id.as_str()).unwrap_or_default();
+                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
             }}
-            return respond(&mut stream, 201, "application/json", &{final_expr});
-        }}''')
+            let mut row = String::new();
+            unsafe {{
+                if sqlite3_step(stmt) == 100 {{
+                    row = String::from("{{");
+                    {_row_builder(ent)}
+                    row.push('}}');
+                }}
+                sqlite3_finalize(stmt);
+            }}"""
+            if port is None:
+                port_call, final_expr = "", "created"
+            else:
+                if partial:
+                    public_rs = ", ".join(
+                        rust_str(f) for f in ent["public_fields"]
+                        if f != "id")
+                    proj = f"""
+            let mut created = format!("{{\\"id\\":\\"{{}}\\"", esc(&id));
+            if let Some(fields) = parse_fields(&body) {{
+                for (k, v) in fields {{
+                    if [{public_rs}].contains(&k.as_str()) {{
+                        created.push_str(&format!(",\\"{{}}\\":{{}}",
+                            esc(&k), v));
+                    }}
+                }}
+            }}
+            created.push('}}');"""
+                    port_call = proj + _port_rs(port, "Some(&created)")
+                else:
+                    port_call = _port_rs(port, "Some(&created)")
+                final_expr = ('format!("{},\\"port\\":{}}}", '
+                              '&created[..created.len()-1], port_res)'
+                              if not partial else
+                              'format!("{},\\"port\\":{}}}", '
+                              '&row[..row.len()-1], port_res)')
+            # created is defined before port call (except PATCH row,
+            # which only exists after the write; port uses projection)
+            if partial:
+                body_code = f"""
+            {pre}
+            {"".join(checks)}{port_call}{write_js}
+            let created = {created_expr};
+            return respond(&mut stream, {status}, "application/json",
+                           &{final_expr});"""
+            else:
+                body_code = f"""
+            {pre}
+            {"".join(checks)}
+            let created = {created_expr};{port_call}{write_js}
+            return respond(&mut stream, {status}, "application/json",
+                           &{final_expr});"""
+            out.append(f"""
+        {cond} {{{guard}{body_code}
+        }}""")
     return "\n".join(out)
 
 
@@ -577,8 +904,11 @@ fn main() {{
         let body = parts.next().unwrap_or("").to_string();
         let mut line = head.lines().next().unwrap_or("").split_whitespace();
         let method = line.next().unwrap_or("").to_string();
-        let path = line.next().unwrap_or("/")
-            .split('?').next().unwrap_or("/").to_string();
+        let raw_path = line.next().unwrap_or("/").to_string();
+        let (path, query) = match raw_path.split_once('?') {{
+            Some((p, q)) => (p.to_string(), q.to_string()),
+            None => (raw_path, String::new()),
+        }};
         let authorization: Option<String> = head.lines().skip(1)
             .find_map(|l| {{
                 let (k, v) = l.split_once(':')?;

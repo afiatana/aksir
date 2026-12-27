@@ -197,11 +197,30 @@ fn validate_line(kind: &str, line: &str, lineno: usize) -> Result<(), ParseError
     let toks: Vec<&str> = line.split_whitespace().collect();
     if kind == "api" {
         let method = toks.get(2).copied().unwrap_or("");
-        if !matches!(method, "GET" | "POST") {
+        if !matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
             return Err(err(lineno, format!(
-                "unsupported api method `{method}`: only GET and POST are implemented")));
+                "unsupported api method `{method}`: implemented methods are GET, POST, PUT, PATCH, DELETE")));
         }
-        validate_path(toks.get(3).copied().unwrap_or(""), lineno)?;
+        let path = toks.get(3).copied().unwrap_or("");
+        let params: Vec<&str> = path.split('/')
+            .filter(|seg| seg.starts_with('{') && seg.ends_with('}'))
+            .collect();
+        if matches!(method, "PUT" | "PATCH" | "DELETE")
+            && params != ["{id}"] {
+            return Err(err(lineno, format!(
+                "{method} api requires a {{id}} path parameter")));
+        }
+        if method == "POST" && !params.is_empty() {
+            return Err(err(lineno,
+                "POST (create) api must not have a path parameter"
+                    .to_string()));
+        }
+        if params.iter().any(|p| *p != "{id}") {
+            return Err(err(lineno,
+                "unsupported path parameter: only {id} is implemented"
+                    .to_string()));
+        }
+        validate_path(path, lineno)?;
     }
     if kind == "ui" {
         validate_path(toks.get(2).copied().unwrap_or(""), lineno)?;
@@ -211,8 +230,9 @@ fn validate_line(kind: &str, line: &str, lineno: usize) -> Result<(), ParseError
 
 fn validate_path(path: &str, lineno: usize) -> Result<(), ParseError> {
     let ok = path.starts_with('/')
-        && path.chars().all(|c| c.is_ascii_alphanumeric()
-            || "/._~!$&()*+,=:@%-".contains(c))
+        && path.split('/').all(|seg| seg == "{id}"
+            || seg.chars().all(|c| c.is_ascii_alphanumeric()
+                || "._~!$&()*+,=:@%-".contains(c)))
         && !path.contains("//")
         && !path.split('/').any(|seg| seg == "." || seg == "..");
     if ok {
