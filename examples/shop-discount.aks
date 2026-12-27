@@ -1,0 +1,8 @@
+aksir 1
+app shop budget { ram: 128mb, cpu: 50ms/req } cap { db.read, db.write, api.read, api.write }
+entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
+entity ProductPublic { id: uuid, name: str(1..120), price: money }
+api listProducts GET /products -> [Product] cap { db.read }
+api createProduct POST /products <- Product -> Product uses applyDiscount cap { db.write } budget { cpu: 15ms/req }
+fn applyDiscount ./handlers.ts#applyDiscount <- ProductPublic -> ProductPublic cap { db.write } budget { cpu: 20ms/req, latency: 100ms }
+ui productsPage /products list Product fields { name, price } form createProduct cap { api.read, api.write }

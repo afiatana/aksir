@@ -11,7 +11,9 @@ store. It exports aksir_alloc/aksir_handle; input is
 Honest scope: in-memory store (persistence is a host concern, Phase 3
 port), single instance, no sockets inside the module - which is exactly
 what makes it portable to browsers, edge runtimes, and robotics hosts.
-Port invocation is NOT implemented here: an api that `uses` a port is
+Fn (custom-logic) nodes are rejected at build time on this
+target: custom logic is TypeScript-only. Port invocation is NOT
+implemented here: an api that `uses` a port is
 served without calling it, because egress needs a host import that does
 not exist yet. Checker/build behavior is unchanged; see spec Phase 3.
 Auth IS enforced, by the generated host.mjs, before the module is
@@ -31,7 +33,7 @@ import pathlib
 
 from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _auth_runtime_js,
                       _entity_model, _index_html, auth_roles, js_str,
-                      rust_str, ui_pages)
+                      reject_fn_for_target, rust_str, ui_pages)
 from .codegen_rust import _field_check, _pub_part
 from .interop import emit_interop
 from .parser import Graph
@@ -412,6 +414,7 @@ createServer((req, res) => {{
 
 
 def build_wasm(graph: Graph, out_dir: str) -> list[str]:
+    reject_fn_for_target(graph, "wasm")
     model = _entity_model(graph)
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

@@ -68,7 +68,18 @@ def openapi(graph: Graph) -> dict:
                     "x-aksir-cap": api.props.get("cap", []),
                     "x-aksir-budget": api.props.get("budget", {})}
         if api.props.get("uses"):
-            op["x-aksir-uses-port"] = f"port.{api.props['uses']}"
+            if f"fn.{api.props['uses']}" in graph.nodes:
+                fn = graph.nodes[f"fn.{api.props['uses']}"]
+                op["x-aksir-uses-fn"] = fn.id
+                op["x-aksir-fn"] = {
+                    "module": fn.props["module"],
+                    "export": fn.props["export"],
+                    "input": fn.props.get("input"),
+                    "output": fn.props.get("output"),
+                    "cap": fn.props.get("cap", []),
+                    "budget": fn.props.get("budget", {})}
+            else:
+                op["x-aksir-uses-port"] = f"port.{api.props['uses']}"
         if api.props.get("auth"):
             op["x-aksir-auth"] = api.props["auth"]
             op["security"] = [{"bearerAuth": []}]
@@ -111,6 +122,10 @@ def openapi(graph: Graph) -> dict:
         if "{id}" in api.props["path"]:
             op["responses"]["404"] = {"description": "no such id"}
             op["responses"]["422"] = {"description": "invalid id or body"}
+        if "x-aksir-fn" in op:
+            op["responses"]["502"] = {
+                "description": "custom fn failed, timed out, or "
+                               "returned invalid output"}
         if api.props.get("auth"):
             op["responses"]["401"] = {"description": "missing or invalid "
                                       "bearer token"}
@@ -137,7 +152,8 @@ def openapi(graph: Graph) -> dict:
 def mcp_tools(graph: Graph) -> dict:
     entities = {n.name: n for n in graph.by_kind("entity")}
     tools = []
-    for node in graph.by_kind("api") + graph.by_kind("port"):
+    for node in graph.by_kind("api") + graph.by_kind("port") \
+            + graph.by_kind("fn"):
         ref = (node.props.get("input") or "").strip("[]?")
         schema = (_schema(entities[ref]) if ref in entities
                   else {"type": "object", "properties": {}})
@@ -155,15 +171,37 @@ def mcp_tools(graph: Graph) -> dict:
                           "maximum": 500, "default": 50},
                 "offset": {"type": "integer", "minimum": 0,
                            "default": 0}}}
+        if node.kind == "fn":
+            description = (f"custom logic {node.props['module']}"
+                           f"#{node.props['export']} ({node.id}, "
+                           f"graph {graph.hash[:19]}...)")
+        else:
+            description = (f"{node.props['method']} "
+                           f"{node.props.get('path') or node.props.get('url')}"
+                           f" ({node.id}, graph {graph.hash[:19]}...)")
+        fn_meta = {}
+        if node.kind == "fn":
+            fn_meta = {"x-aksir-fn": {
+                "module": node.props["module"],
+                "export": node.props["export"],
+                "input": node.props.get("input"),
+                "output": node.props.get("output")}}
+        elif node.kind == "api" and node.props.get("uses") \
+                and f"fn.{node.props['uses']}" in graph.nodes:
+            fn = graph.nodes[f"fn.{node.props['uses']}"]
+            fn_meta = {"x-aksir-uses-fn": fn.id, "x-aksir-fn": {
+                "module": fn.props["module"],
+                "export": fn.props["export"],
+                "input": fn.props.get("input"),
+                "output": fn.props.get("output")}}
         tools.append({
             "name": node.name,
-            "description": (f"{node.props['method']} "
-                            f"{node.props.get('path') or node.props.get('url')}"
-                            f" ({node.id}, graph {graph.hash[:19]}...)"),
+            "description": description,
             "inputSchema": schema,
             "x-aksir-node": node.id,
             "x-aksir-cap": node.props.get("cap", []),
             "x-aksir-budget": node.props.get("budget", {}),
+            **fn_meta,
             **({"x-aksir-auth": node.props["auth"]}
                if node.props.get("auth") else {}),
         })

@@ -173,7 +173,17 @@ def main(argv: list[str] | None = None) -> int:
                   "build refused: checker diagnostics must be fixed first")
             return 1
         builder = {'rust': build_rust, 'wasm': build_wasm}.get(args.target, codegen_build)
-        files = builder(graph, args.out)
+        try:
+            files = builder(graph, args.out)
+        except ValueError as exc:
+            diag = {"code": "AKS-FN-003", "node": None, "line": None,
+                    "message": str(exc), "rule": str(exc),
+                    "hint": "fn nodes build only on --target ts",
+                    "repair": "fn nodes build only on --target ts"}
+            print(json.dumps({"ok": False, "diagnostics": [diag]},
+                             indent=2)
+                  if args.json else f"build refused: {exc}")
+            return 1
         print(json.dumps({"ok": True, "graph_hash": graph.hash,
                           "out": args.out, "files": files}, indent=2)
               if args.json else

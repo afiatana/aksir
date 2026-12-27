@@ -21,7 +21,8 @@ import pathlib
 
 from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _entity_model,
                       _index_html, auth_roles, graph_auth_roles,
-                      port_env_var, port_for, port_timeout_ms, rust_str,
+                      port_env_var, port_for, port_timeout_ms,
+                      reject_fn_for_target, rust_str,
                       sql_ident, token_env_var, ui_pages)
 from .interop import emit_interop
 from .parser import Graph
@@ -937,6 +938,7 @@ fn main() {{
 
 
 def build_rust(graph: Graph, out_dir: str) -> list[str]:
+    reject_fn_for_target(graph, "rust")
     model = _entity_model(graph)
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

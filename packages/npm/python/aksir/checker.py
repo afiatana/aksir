@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 
-from .parser import CAPABILITIES, Graph, Node, auth_roles_error, path_params
+from .parser import (CAPABILITIES, Graph, Node, auth_roles_error,
+                     fn_module_error, path_params)
 
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -36,6 +37,7 @@ def check(graph: Graph) -> list[dict]:
     entities = {n.name: n for n in graph.by_kind("entity")}
     apis = {n.name: n for n in graph.by_kind("api")}
     ports = {n.name: n for n in graph.by_kind("port")}
+    fns = {n.name: n for n in graph.by_kind("fn")}
 
 
     # --- vocabulary / routes (defense in depth: parser rejects these
@@ -242,21 +244,125 @@ def check(graph: Graph) -> list[dict]:
                         f"to {port.props['url']}",
                         "send a projection entity without secret/pii "
                         "fields, or add a declassification policy"))
+    # --- custom-logic fn nodes (escape hatch, TS target) ---------------
+    # Custom code is an untrusted boundary like a port: it receives
+    # only a public projection, its declared input/output entities may
+    # not carry secret/pii fields, its caps must be a subset of the
+    # using api's caps, and its cpu composes api->fn like api->port.
+    for fn in graph.by_kind("fn"):
+        error = fn_module_error(fn.props.get("module", ""),
+                                fn.props.get("export", ""))
+        if error:
+            diags.append(_diag(
+                "AKS-FN-001", fn, error,
+                "fn target is ./relative/path.ts#exportName"))
+        for slot in ("input", "output"):
+            ref = _entity_ref(fn.props.get(slot))
+            if ref and ref not in entities:
+                diags.append(_diag(
+                    "AKS-REF-001", fn,
+                    f"{slot} references unknown entity {ref}",
+                    f"declare entity {ref} or fix the type"))
+                continue
+            entity = entities.get(ref) if ref else None
+            if entity:
+                for fname, spec in entity.props["fields"].items():
+                    if spec["label"] in ("secret", "pii"):
+                        diags.append(_diag(
+                            "AKS-FLOW-003", fn,
+                            f"{spec['label']} field {ref}.{fname} may "
+                            f"not cross into custom code via fn {slot}",
+                            "declare a projection entity without "
+                            "secret/pii fields for the fn boundary"))
+        declared = set(fn.props.get("cap", []))
+        if app_caps and not declared <= app_caps:
+            diags.append(_diag(
+                "AKS-CAP-002", fn,
+                f"capabilities {sorted(declared - app_caps)} exceed "
+                f"what app grants {sorted(app_caps)}",
+                "grant them on the app node or drop them here"))
     for api in graph.by_kind("api"):
         uses = api.props.get("uses")
         if not uses:
             continue
-        if uses not in ports:
+        if uses in ports and uses in fns:
             diags.append(_diag(
                 "AKS-REF-001", api,
-                f"uses unknown port {uses}",
-                f"declare port {uses} or fix the uses clause"))
+                f"uses {uses} is ambiguous: both port.{uses} and "
+                f"fn.{uses} exist",
+                "rename one of them; uses names a port or an fn"))
             continue
-        if "net.egress" not in set(api.props.get("cap", [])):
+        if uses in ports:
+            if "net.egress" not in set(api.props.get("cap", [])):
+                diags.append(_diag(
+                    "AKS-CAP-001", api,
+                    f"using port {uses} requires net.egress on the api too",
+                    "add net.egress to the api cap block"))
+            continue
+        if uses not in fns:
+            diags.append(_diag(
+                "AKS-REF-001", api,
+                f"uses unknown port or fn {uses}",
+                f"declare port {uses} or fn {uses}, or fix the "
+                f"uses clause"))
+            continue
+        fn = fns[uses]
+        missing = set(fn.props.get("cap", [])) - set(api.props.get("cap", []))
+        if missing:
             diags.append(_diag(
                 "AKS-CAP-001", api,
-                f"using port {uses} requires net.egress on the api too",
-                "add net.egress to the api cap block"))
+                f"using fn {uses} requires its capabilities "
+                f"{sorted(missing)} on the api too (fn caps must be a "
+                f"subset of api caps)",
+                "add them to the api cap block or narrow the fn caps"))
+        # Type rule: the fn subject is the entity the handler operates
+        # on (output, else input). Declared fn input/output entities
+        # must be projections of it: every field a public field of
+        # the subject with the same type. A list api passes rows, so
+        # fn types there must be exactly the api output [Entity].
+        subject_ref = _entity_ref(api.props.get("output")
+                                  or api.props.get("input"))
+        subject = entities.get(subject_ref) if subject_ref else None
+        is_list = api.props["method"] == "GET" \
+            and (api.props.get("output") or "").startswith("[")
+        for slot in ("input", "output"):
+            declared_type = fn.props.get(slot)
+            if not declared_type or subject is None:
+                continue
+            if is_list:
+                if declared_type != api.props.get("output"):
+                    diags.append(_diag(
+                        "AKS-FN-002", fn,
+                        f"fn {slot} {declared_type} does not match list "
+                        f"api {api.id} output {api.props.get('output')}: "
+                        f"a list fn receives and returns rows",
+                        f"declare fn {slot} as {api.props.get('output')} "
+                        f"or drop the {slot} type"))
+                continue
+            if declared_type.startswith("["):
+                diags.append(_diag(
+                    "AKS-FN-002", fn,
+                    f"fn {slot} {declared_type} is a list type but api "
+                    f"{api.id} operates on single {subject_ref}",
+                    "declare a projection entity, not a list"))
+                continue
+            proj = entities.get(_entity_ref(declared_type))
+            if proj is None:
+                continue  # AKS-REF-001 already reported
+            for fname, spec in proj.props["fields"].items():
+                if spec["label"] in ("secret", "pii"):
+                    continue  # AKS-FLOW-003 already reported
+                subj = subject.props["fields"].get(fname)
+                if subj is None or subj["label"] in ("secret", "pii") \
+                        or subj["type"] != spec["type"]:
+                    diags.append(_diag(
+                        "AKS-FN-002", fn,
+                        f"fn {slot} field {proj.name}.{fname} "
+                        f"({spec['type']}) is not a public field of "
+                        f"{subject_ref} with the same type",
+                        "make the fn type a projection of "
+                        f"{subject_ref}: subset of its public fields, "
+                        "same types"))
 
     # --- edge / robotics safety envelopes ---------------------------------
     sensors = {n.name: n for n in graph.by_kind("sensor")}
@@ -335,18 +441,20 @@ def check(graph: Graph) -> list[dict]:
                     "(pagination, caching, narrower query)",
                     path=[app.id, api.id]))
         for api in graph.by_kind("api"):
-            port = ports.get(api.props.get("uses") or "")
-            if not port:
+            used = ports.get(api.props.get("uses") or "") \
+                or fns.get(api.props.get("uses") or "")
+            if not used:
                 continue
             api_cpu = api.props.get("budget", {}).get("cpu", {}).get("value", 0)
-            port_cpu = port.props.get("budget", {}).get("cpu", {}).get("value")
-            if port_cpu is not None and api_cpu + port_cpu > app_cpu:
+            used_cpu = used.props.get("budget", {}).get("cpu", {}).get("value")
+            if used_cpu is not None and api_cpu + used_cpu > app_cpu:
                 diags.append(_diag(
                     "AKS-BUDGET-001", api,
-                    f"cpu path {api_cpu + port_cpu:g}ms/req via port "
-                    f"{port.name} exceeds app bound {app_cpu:g}ms/req",
+                    f"cpu path {api_cpu + used_cpu:g}ms/req via "
+                    f"{used.kind} {used.name} exceeds app bound "
+                    f"{app_cpu:g}ms/req",
                     "raise the app cpu bound or cut cost on this path",
-                    path=[api.id, port.id]))
+                    path=[api.id, used.id]))
         # composed path: ui -> form/list api cpu sums along the call path
         for ui in graph.by_kind("ui"):
             ui_cpu = ui.props.get("budget", {}).get("cpu", {}).get("value", 0)
@@ -372,6 +480,7 @@ def budget_report(graph: Graph) -> dict:
         if node.props.get("budget"):
             nodes[node.id] = node.props["budget"]
     unknown = [n.id for n in graph.nodes.values()
-               if n.kind in ("api", "ui") and not n.props.get("budget")]
+               if n.kind in ("api", "ui", "fn")
+               and not n.props.get("budget")]
     return {"app": app.id, "app_budget": app.props.get("budget", {}),
             "node_budgets": nodes, "budget_unknown": unknown}

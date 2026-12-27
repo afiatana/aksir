@@ -324,7 +324,7 @@ def _tool_build(args: dict):
         target, codegen_build)
     try:
         files = builder(graph, out)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}, None, True
     return {"ok": True, "graph_hash": graph.hash, "out": out,
             "target": target, "files": files}, None, False

@@ -34,7 +34,7 @@ def _budget_text(budget: dict) -> str:
 def serialize(graph: Graph) -> str:
     lines = ["aksir 1"]
     order = {"app": 0, "entity": 1, "sensor": 2, "actuator": 3,
-             "control-loop": 4, "port": 5, "api": 6, "ui": 7}
+             "control-loop": 4, "port": 5, "fn": 5, "api": 6, "ui": 7}
     for node in sorted(graph.nodes.values(),
                        key=lambda n: (order.get(n.kind, 9), n.id)):
         p = node.props
@@ -66,6 +66,16 @@ def serialize(graph: Graph) -> str:
                 line += " " + _budget_text(p["budget"])
         elif node.kind == "port":
             line = f"port {node.name} {p['method']} {p['url']}"
+            if p.get("input"):
+                line += f" <- {p['input']}"
+            if p.get("output"):
+                line += f" -> {p['output']}"
+            if p.get("cap"):
+                line += " cap { " + ", ".join(p["cap"]) + " }"
+            if p.get("budget"):
+                line += " " + _budget_text(p["budget"])
+        elif node.kind == "fn":
+            line = f"fn {node.name} {p['module']}#{p['export']}"
             if p.get("input"):
                 line += f" <- {p['input']}"
             if p.get("output"):

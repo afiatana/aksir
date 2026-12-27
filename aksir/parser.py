@@ -40,8 +40,11 @@ def _hint_for(message: str) -> str:
         return "write budgets with units, e.g. cpu: 50ms/req, ram: 128mb"
     if "duplicate" in m:
         return "rename one of them; node ids, fields, and routes are unique"
+    if "fn module" in m or "fn export" in m:
+        return ("fn target is ./relative/path.ts#exportName: relative "
+                "module (.ts/.mts/.js/.mjs), plain identifier export")
     if "unknown node kind" in m:
-        return "one node per line, starting with app/entity/api/ui/port"
+        return "one node per line, starting with app/entity/api/ui/port/fn"
     if "malformed" in m:
         return "compare with the syntax in llms.txt; one node per line"
     if "no app node" in m:
@@ -191,7 +194,7 @@ _PATH_RE = re.compile(r"^/[A-Za-z0-9/._~!$&()*+,=:@%-]*$")
 _URL_BAD = re.compile(r"[\s'\"`\\;<>^{|}\x00-\x1f\x7f]|\$\{")
 
 _ALL_KINDS = frozenset({
-    "app", "entity", "api", "ui", "port", "sensor", "actuator",
+    "app", "entity", "api", "ui", "port", "fn", "sensor", "actuator",
     "control-loop",
 })
 
@@ -199,6 +202,7 @@ _BLOCKS_BY_KIND = {
     "app": {"budget", "cap"},
     "api": {"budget", "cap", "auth"},
     "port": {"budget", "cap"},
+    "fn": {"budget", "cap"},
     "ui": {"budget", "cap", "fields"},
     "sensor": {"budget", "cap", "limit"},
     "actuator": {"budget", "cap", "limit"},
@@ -302,6 +306,55 @@ def _check_url(url: str, line: int) -> str:
             r"^[A-Za-z0-9.-]+$", parsed.hostname):
         raise ParseError(line, f"unsafe port url host in {url!r}")
     return url
+
+
+_FN_MODULE_RE = re.compile(r"^(\.\.?/)+[A-Za-z0-9._/-]+$")
+_FN_EXTS = (".ts", ".mts", ".js", ".mjs")
+
+
+def fn_module_error(module: str, export: str) -> str | None:
+    """Why this fn module#export target is unsafe, or None if valid.
+
+    The module path is interpolated into a generated import, and .aks
+    source is LLM-written: only a plain relative path (./ or up to
+    three ../, then ordinary segments, .ts/.mts/.js/.mjs) and a plain
+    identifier export are legal. No absolute paths, quotes, backticks,
+    semicolons, ${}, or dot segments after the leading ../ run.
+    """
+    if not _IDENT_RE.match(export or "") or export in _RESERVED:
+        return (f"unsafe fn export {export!r}: export must be a plain "
+                f"identifier, e.g. ./handlers.ts#applyDiscount")
+    if not _FN_MODULE_RE.match(module or "") \
+            or not module.endswith(_FN_EXTS):
+        return (f"unsafe fn module {module!r}: module must be a relative "
+                f"path like ./handlers.ts or ../lib/handlers.ts "
+                f"(.ts/.mts/.js/.mjs, no quotes/backticks/semicolons/"
+                f"absolute paths)")
+    segments = module.split("/")
+    ups = 0
+    for seg in segments:
+        if seg == "..":
+            if segments[0] == ".":
+                return (f"unsafe fn module {module!r}: do not mix ./ "
+                        f"and ../ segments")
+            ups += 1
+            if ups > 3:
+                return (f"unsafe fn module {module!r}: at most three "
+                        f"leading ../ segments")
+        elif seg == ".":
+            if ups or segments.index(seg) > 0:
+                return (f"unsafe fn module {module!r}: dot segments are "
+                        f"only allowed as the leading ./ or ../ run")
+        else:
+            break
+    rest = segments[ups if ups else 1:]
+    if not rest or any(seg in ("", ".", "..") for seg in rest):
+        return (f"unsafe fn module {module!r}: empty or dot segments "
+                f"are not allowed after the leading ./ or ../")
+    stem = rest[-1].rsplit(".", 1)[0]
+    if not re.match(r"^[A-Za-z0-9_-]+$", stem):
+        return f"unsafe fn module {module!r}: bad file name {rest[-1]!r}"
+    return None
 
 
 def _parse_budget(text: str, line: int) -> dict:
@@ -504,8 +557,8 @@ def parse(source: str) -> Graph:
             if kind not in _BLOCKS_BY_KIND:
                 raise ParseError(
                     lineno, f"unknown node kind {kind!r}: valid kinds are "
-                            f"app, entity, api, ui, port, sensor, actuator, "
-                            f"control-loop")
+                            f"app, entity, api, ui, port, fn, sensor, "
+                            f"actuator, control-loop")
             work = line
             if kind == "api":
                 # Shield {name} path segments from block extraction;
@@ -569,6 +622,30 @@ def parse(source: str) -> Graph:
                 graph.add(Node(f"port.{m.group(1)}", "port", m.group(1), {
                     "method": m.group(2), "url": m.group(3),
                     "input": m.group(4), "output": m.group(5),
+                    "cap": caps, "budget": budget}), lineno)
+            elif kind == "fn":
+                m = re.fullmatch(
+                    rf"fn\s+({IDENT})\s+(\S+)"
+                    rf"(?:\s*<-\s*(\[?{IDENT}\]?\??))?"
+                    rf"(?:\s*->\s*(\[?{IDENT}\]?\??))?", head)
+                if not m:
+                    raise ParseError(lineno, f"malformed fn: {line} "
+                                             f"(expected: fn <name> "
+                                             f"./module.ts#export "
+                                             f"[<- Type] [-> Type])")
+                _check_name(m.group(1), "fn", lineno)
+                target = m.group(2)
+                if target.count("#") != 1:
+                    raise ParseError(
+                        lineno, f"unsafe fn module target {target!r}: "
+                                f"expected ./module.ts#exportName")
+                module, export = target.split("#")
+                error = fn_module_error(module, export)
+                if error:
+                    raise ParseError(lineno, error)
+                graph.add(Node(f"fn.{m.group(1)}", "fn", m.group(1), {
+                    "module": module, "export": export,
+                    "input": m.group(3), "output": m.group(4),
                     "cap": caps, "budget": budget}), lineno)
             elif kind == "ui":
                 m = re.fullmatch(

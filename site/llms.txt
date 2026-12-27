@@ -1,72 +1,66 @@
 # Aksir — guide for LLM agents
 
-Aksir is an alpha, AI-native intermediate language: ONE semantic graph
-in a `.aks` file; the compiler checks capabilities, secret flow, and
-budgets, then generates backend + frontend (TypeScript, Rust, WASM)
-plus OpenAPI, MCP tools, typed client. Scope: an IR for agent-written
-CRUD that is safe to generate. Full CRUD on {id} paths, paginated
-lists, bearer role auth per api (none = public), no relations yet.
-Budgets are build-time. Robotics: simulated, never certified.
+Alpha AI-native IR: ONE semantic graph in a `.aks` file; compiler
+checks capabilities, secret flow, budgets; generates backend +
+frontend (TypeScript, Rust, WASM), OpenAPI, MCP tools, typed client.
+Scope: agent-written CRUD, safe to generate. Full CRUD, pagination,
+bearer role auth (none = public), fn custom logic (TS only), no
+relations yet. Budgets build-time. Robotics simulated, not certified.
 
 ## File rules (strict: unknown = error, never ignored)
 
 - First line exactly `aksir 1`. One node per line. `#` starts a comment line.
-- Exactly one `app`. Names [A-Za-z_][A-Za-z0-9_]*, unique per kind,
-  not reserved. Id = kind.name. Duplicate ids/routes: errors.
-- Paths: start with `/`, literal [A-Za-z0-9/._~!$&()*+,=:@%-] plus
-  whole-segment `{id}` (api only, the only param). No quotes,
-  backticks, ${}, semicolons, whitespace, `//`, dot segments.
-- `aksir check --json` reports ALL errors at once, line numbers +
-  hints (parse exit 2, checker exit 1). Fix every line.
+- Exactly one `app`. Names [A-Za-z_][A-Za-z0-9_]*, unique, not
+  reserved. Id = kind.name. Duplicate ids/routes: errors.
+- Paths: `/` + [A-Za-z0-9/._~!$&()*+,=:@%-], whole-segment `{id}`
+  (api only, only param). No quotes/backticks/${}/semicolons/`//`.
+- `aksir check --json`: ALL errors at once, lines + hints
+  (parse exit 2, checker exit 1). Fix every line.
 
 ## Syntax per node kind
 
 ```text
 app <name> [budget { ... }] [cap { ... }]
 entity <Name> { <field>: <type> [label], ... }
-api <name> GET|POST|PUT|PATCH|DELETE <path> [<- <Type>] [-> <Type>] [uses <portName>] [auth { <role>, ... }] [cap { ... }] [budget { ... }]
+api <name> GET|POST|PUT|PATCH|DELETE <path> [<- <Type>] [-> <Type>] [uses <portOrFnName>] [auth { <role>, ... }] [cap { ... }] [budget { ... }]
 ui <name> <path> list <Entity> [fields { a, b }] [form <apiName>] [cap { ... }] [budget { ... }]
 port <name> GET|POST|PUT|PATCH|DELETE <https://url> [<- <Type>] [-> <Type>] [cap { ... }] [budget { ... }]
+fn <name> ./<module>.ts#<export> [<- <Type>] [-> <Type>] [cap { ... }] [budget { ... }]
 sensor <name> <signal> float|int|bool [cap { ... }] [limit { <signal>: min..max }] [budget { ... }]
 actuator <name> <signal> float|int|bool [cap { ... }] limit { <signal>: min..max } [budget { ... }]
 control-loop <name> <N>hz reads <sensor> writes <actuator> safety { stop_distance_m: X, max_speed: Y } [cap { ... }] [budget { ... }]
 ```
 
-Blocks: app/port {budget,cap}; api {budget,cap,auth};
+Blocks: app/port/fn {budget,cap}; api {budget,cap,auth};
 ui {budget,cap,fields}; sensor/actuator {budget,cap,limit};
-control-loop {budget,cap,safety}. Other blocks: errors.
-Port: any method, http(s), no credentials. CRUD shapes:
-GET list -> [E]; GET /x/{id} -> E; POST <- E -> E (no param);
-PUT/PATCH /x/{id} <- E -> E; DELETE /x/{id} -> E, no input.
+control-loop {budget,cap,safety}. Others: errors. Port http(s),
+no credentials. CRUD: GET list -> [E]; GET /x/{id} -> E;
+POST <- E -> E; PUT/PATCH /x/{id} <- E -> E; DELETE /x/{id} -> E.
 
 Types: bool int float decimal money str str(min..max) uuid time bytes
-enum(a|b|c) [T] T? (optional) EntityName (reference).
-Labels: public internal secret pii (default internal). secret/pii
-excluded from API/UI/OpenAPI/client, banned in ui fields/port inputs.
+enum(a|b|c) [T] T? EntityName. Labels: public internal secret pii
+(default internal); secret/pii excluded from API/UI/OpenAPI/client,
+banned in ui fields and port/fn types.
 
 ## Capabilities (closed whitelist; db.raed is an error)
 
 db.read db.write api.read api.write net.egress fs.read fs.write
-device.read device.actuate
+device.read device.actuate. Required: GET db.read; writes db.write;
+ui api.read (+api.write with form); port + using api net.egress;
+fn caps subset of api caps; sensor device.read; actuator
+device.actuate. App cap = grant ceiling.
 
-Required: GET db.read; POST/PUT/PATCH/DELETE db.write; ui api.read
-(+api.write with form); port + api `uses` port net.egress; sensor
-device.read; actuator device.actuate. App cap = grant ceiling.
+## Auth (api only; none = public)
 
-## Auth (api only; no auth block = public)
+`auth { admin, editor }` or `auth { any }` (alone); roles
+[a-z][a-z0-9_-]*. Bearer token from env `AKSIR_TOKEN_<ROLE>`:
+missing/invalid 401, wrong role 403, env unset 503 fail-closed.
 
-`auth { admin, editor }`: roles [a-z][a-z0-9_-]*, unique; `auth { any }`
-stands alone. Caller: `Authorization: Bearer <token>`, token from env
-`AKSIR_TOKEN_<ROLE>`. Missing/invalid 401, wrong role 403, env
-unconfigured 503 fail-closed. UI prompts, sessionStorage. No
-users/sessions/OAuth; one shared token per role.
-
-## Budgets (units mandatory, values normalized: 2s/req = 2000ms/req)
+## Budgets (units mandatory, normalized: 2s/req = 2000ms/req)
 
 Keys: ram/vram (kb|mb|gb), cpu (us/req|ms/req|s/req), latency (ms|s,
-`latency p95: 200ms`), token ($X/req), energy (mwh|wh). Unknown
-key/unit/bare number = error. Cpu summed ui->api, api->port vs app
-bound. No budget = budget-unknown.
+p95 ok), token ($X/req), energy (mwh|wh). Unknown key/unit/bare
+number = error. Cpu summed ui->api, api->port/fn vs app bound.
 
 ## Example: shop
 
@@ -77,17 +71,16 @@ entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
 api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
 api createProduct POST /products <- Product -> Product cap { db.write } budget { cpu: 15ms/req }
 api getProduct GET /products/{id} -> Product cap { db.read }
-api patchProduct PATCH /products/{id} <- Product -> Product cap { db.write }
 api deleteProduct DELETE /products/{id} -> Product cap { db.write }
 ui productsPage /products list Product fields { name, price } form createProduct cap { api.read, api.write }
 ```
 
 `cost` accepted on POST/PUT/PATCH, stored, never returned. Lists:
-`?limit=&offset=` (default 50/0, limit clamped 500, invalid 422) ->
-`{data,total,limit,offset}`. PUT full (required fields), PATCH only
-provided fields (unknown/empty 422), DELETE -> `{deleted:true}`;
-missing id 404, malformed uuid id 422. Each ui node gets a page
-at its path (colliding with an api route -> /<uiName>.html; first also /).
+`?limit=&offset=` (50/0 default, limit clamp 500, invalid 422) ->
+`{data,total,limit,offset}`. PUT full, PATCH provided only
+(unknown/empty 422), DELETE -> `{deleted:true}`; missing id 404,
+malformed uuid 422. Ui page at its path (api collision ->
+/<uiName>.html; first also /).
 
 ## Interop port example (call an external service)
 
@@ -105,7 +98,25 @@ ui productsPage /products list Product fields { name, price } cap { api.read }
 Handler validates, calls port (public fields only), then writes;
 failure = 502, no partial write; reply merged under `port`.
 Env override AKSIR_PORT_CHARGE_PAYMENT_URL. Rust http ports only;
-WASM no port calls, auth enforced by generated host.mjs.
+WASM no port calls.
+
+## Custom logic fn (escape hatch, TS target only)
+
+```aks
+aksir 1
+app shop budget { cpu: 50ms/req } cap { db.write }
+entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
+entity ProductPublic { id: uuid, name: str(1..120), price: money }
+api createProduct POST /products <- Product -> Product uses applyDiscount cap { db.write } budget { cpu: 15ms/req }
+fn applyDiscount ./handlers.ts#applyDiscount <- ProductPublic -> ProductPublic cap { db.write } budget { cpu: 20ms/req, latency: 100ms }
+```
+
+Module path relative to generated server.ts (build copies nothing);
+./ or up to 3 ../, .ts/.mts/.js/.mjs, plain export. Fn gets public
+projection only (declared types = subject projections, no
+secret/pii) + ctx {method,path,params,auth:{roles}}; return
+validated vs output projection, merged before write.
+Throw/timeout/invalid = 502, no partial write. Rust/WASM refuse fn.
 
 ## Example: robotics (simulation only)
 
@@ -123,49 +134,39 @@ Actuator needs limit; loop max_speed inside it. `aksir simulate`
 ## Delta patches (edit, do not rewrite)
 
 ```json
-{
-  "base": "sha256:<graph_hash from aksir check --json>",
-  "ops": [
-    {"op": "add", "node": "api.searchProducts",
-     "line": "api searchProducts GET /products/search -> [Product] cap { db.read } budget { cpu: 12ms/req }"},
-    {"op": "replace", "node": "api.listProducts",
-     "expect": "sha256:<current node hash from aksir explain --json>",
-     "line": "api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 8ms/req }"},
-    {"op": "remove", "node": "ui.oldPage", "expect": "sha256:<node hash>"}
-  ],
-  "provenance": {"agent": "<your model/tool>", "intent": "<why>", "tokens": 0}
-}
+{"base": "sha256:<graph_hash from aksir check --json>",
+ "ops": [{"op": "add", "node": "api.searchProducts",
+   "line": "api searchProducts GET /products/search -> [Product] cap { db.read } budget { cpu: 12ms/req }"},
+  {"op": "replace", "node": "api.listProducts",
+   "expect": "sha256:<node hash from aksir explain --json>",
+   "line": "api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 8ms/req }"},
+  {"op": "remove", "node": "ui.oldPage", "expect": "sha256:<node hash>"}],
+ "provenance": {"agent": "<model/tool>", "intent": "<why>", "tokens": 0}}
 ```
 
-base must equal current graph hash or patch is rejected whole;
-replace/remove need `expect` hash; provenance mandatory; patched
-graph must pass checker. Patches append to
-<file>.aks.provenance.jsonl; `aksir explain` shows who/why.
+base must equal current graph hash or patch rejected whole;
+replace/remove need `expect`; provenance mandatory; patched graph
+must pass checker. Log: <file>.aks.provenance.jsonl.
 
 ## CLI (--json everywhere; exit 0 ok, 1 diagnostics, 2 parse)
 
 ```text
-aksir check app.aks --json        # all diagnostics, line numbers
+aksir check app.aks --json   # all diagnostics, line numbers
 aksir budget app.aks --json
-aksir build app.aks --out dist    # TS (default) | --target rust|wasm
+aksir build app.aks --out dist  # TS default | --target rust|wasm
 aksir patch app.aks change.patch.json --out app2.aks
 aksir explain app.aks [api.listProducts] --json
 aksir simulate robot.aks --json
-aksir mcp  # stdio MCP server: llms/check/budget/patch/explain/build
+aksir mcp  # stdio MCP: llms/check/budget/patch/explain/build
 ```
-
-Build/simulate refuse while diagnostics exist. MCP mirrors CLI;
-aksir_llms returns this file, aksir_patch takes dry_run.
+Build/simulate refuse on diagnostics. MCP mirrors CLI.
 
 ## Common mistakes
 
-- Missing `aksir 1` header (first line, exactly).
-- Duplicate api names; invented caps/budget keys/types/blocks/roles.
-- PUT/PATCH/DELETE without {id}, POST with {id}, params other than {id}.
-- secret/pii in ui fields, or entity containing one as port input.
-- Budget without units (`cpu: 50`) or words (`cpu: fast`).
-- Missing caps (db.read/write, api.write on form, net.egress x2).
-- auth on ui/entity/port, `auth { any, admin }`, uppercase roles.
-- Multi-line nodes/JSON/YAML; rewriting file vs delta patch.
+- Missing `aksir 1` header; duplicate api names; invented vocab.
+- PUT/PATCH/DELETE without {id}, POST with {id}, other params.
+- secret/pii in ui fields or port/fn types; budget without units.
+- Missing caps; auth on non-api, `auth { any, admin }`.
+- Multi-line nodes/JSON/YAML; rewriting vs delta patch.
 
-Grammar: docs/grammar.ebnf. Spec: docs/graph-ir-spec.md. Apache-2.0.
+Grammar: docs/grammar.ebnf. Spec: docs/graph-ir-spec.md.

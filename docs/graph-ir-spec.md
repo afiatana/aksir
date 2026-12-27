@@ -443,3 +443,65 @@ TypeScript, Rust, and WASM targets:
   constraints beyond field types, other path parameters, filtering,
   sorting. WASM storage stays in-memory; secret fields are validated
   on update there but, as before, never stored in the module.
+
+## Custom-logic escape hatch (implemented 28 December 2026)
+
+```aks
+api createProduct POST /products <- Product -> Product uses applyDiscount cap { db.write } budget { cpu: 15ms/req }
+fn applyDiscount ./handlers.ts#applyDiscount <- ProductPublic -> ProductPublic cap { db.write } budget { cpu: 20ms/req, latency: 100ms }
+```
+
+Example: `examples/shop-discount.aks` + `examples/handlers.ts`.
+`uses` names a port **or** an fn (both existing is ambiguous,
+AKS-REF-001). Semantics:
+
+- **Target:** TypeScript only. Rust/WASM builds refuse graphs with fn
+  nodes with a clear diagnostic (AKS-FN-003 via CLI), never silently
+  ignore them. The generated `server.ts` imports
+  `{ export as __aksir_fn_<name> }` from the declared module; the
+  module path is relative to the generated `server.ts` (the build
+  out dir) and the build copies nothing — the user places the
+  hand-written file at that relative path (or declares e.g.
+  `../handlers.ts#applyDiscount`). Only fns used by an api are
+  imported. Parser accepts only `./` or up to three `../` segments,
+  ordinary path segments, `.ts/.mts/.js/.mjs`, and a plain
+  identifier export: no absolute paths, quotes, backticks, `${}`,
+  or semicolons (the path is interpolated into an import, and .aks
+  is LLM-written).
+- **Boundary:** custom code is untrusted, like a port. It receives
+  only the public projection of the subject (secret/pii fields never
+  cross), plus `ctx { method, path, params, auth: { roles } }` —
+  roles are the api's declared allowed roles, not caller identity
+  (auth is one shared token per role); the bearer token itself is
+  never passed. Declared fn input/output entities may not carry
+  secret/pii fields (AKS-FLOW-003): declare a projection entity.
+- **Type rule:** the subject is the entity the handler operates on
+  (api output, else input). Declared fn input/output entities must
+  be projections of it — every field a public field of the subject
+  with the same type (AKS-FN-002). When fn input is declared, only
+  those fields are passed. A list api passes rows, so fn types
+  there must be exactly the api output `[Entity]`. Undeclared fn
+  input receives the full public projection; undeclared output
+  means a side-effect hook whose return value is ignored.
+- **Transform semantics:** with a declared output, the return value
+  is validated strictly (object, projection keys only, exact types,
+  required non-optional fields; `id` optional and server-owned) and
+  merged over the subject **before** the write: POST/PUT write the
+  merged public fields (secret/pii still come from the validated
+  body), PATCH merges returned keys into the patch, GET single/list
+  answer the merged subject/rows, DELETE answers
+  `{deleted: true, fn: <output>}`. Throw, timeout, or invalid
+  output answers `502` with no partial write and no crash. Timeout
+  is the fn latency budget (else 5000ms); it bounds how long the
+  handler waits, it does not cancel the fn.
+- **Caps/budgets:** fn caps must be a subset of the using api's caps
+  (AKS-CAP-001) and of app grants (AKS-CAP-002); cpu composes
+  api->fn against the app bound like api->port (AKS-BUDGET-001,
+  path named). The escape hatch does not bypass capability or
+  budget checks (section 9 non-goal stands). Caps are declarations
+  the checker enforces statically; they do not sandbox the fn at
+  runtime — hand-written code runs with the server's privileges.
+- **Interop:** OpenAPI carries `x-aksir-uses-fn` + `x-aksir-fn`
+  metadata and a 502 response; MCP tool definitions carry the same
+  metadata (fn nodes appear as tools too); `aksir explain` shows fn
+  edges; delta-patch serialization round-trips fn nodes.

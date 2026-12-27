@@ -9,12 +9,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 9] = [
     "app",
     "entity",
     "api",
     "ui",
     "port",
+    "fn",
     "sensor",
     "actuator",
     "control-loop",
@@ -224,6 +225,30 @@ fn validate_line(kind: &str, line: &str, lineno: usize) -> Result<(), ParseError
     }
     if kind == "ui" {
         validate_path(toks.get(2).copied().unwrap_or(""), lineno)?;
+    }
+    if kind == "fn" {
+        // fn target: ./relative/module.ts#export, plain identifier
+        // export, no absolute paths or injection characters.
+        let target = toks.get(2).copied().unwrap_or("");
+        let (module, export) = target.split_once('#').unwrap_or(("", ""));
+        let export_ok = !export.is_empty()
+            && export.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && export.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let ext_ok = [".ts", ".mts", ".js", ".mjs"]
+            .iter().any(|e| module.ends_with(e));
+        let segs: Vec<&str> = module.split('/').collect();
+        let ups = segs.iter().take_while(|s| **s == "..").count();
+        let prefix_ok = (module.starts_with("./") && !segs.contains(&".."))
+            || (ups >= 1 && ups <= 3);
+        let rest = if ups > 0 { &segs[ups..] } else { &segs[1.min(segs.len())..] };
+        let chars_ok = module.chars().all(|c| c.is_ascii_alphanumeric()
+            || "._/-".contains(c));
+        if !export_ok || !ext_ok || !prefix_ok || !chars_ok
+            || rest.is_empty()
+            || rest.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
+            return Err(err(lineno, format!(
+                "unsafe fn module target `{target}`: expected ./module.ts#export")));
+        }
     }
     Ok(())
 }

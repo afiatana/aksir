@@ -107,6 +107,33 @@ def port_for(graph: Graph, api) -> object | None:
     return graph.nodes.get(f"port.{name}") if name else None
 
 
+def fn_for(graph: Graph, api) -> object | None:
+    """Fn (custom-logic) node an api `uses`, or None."""
+    name = api.props.get("uses")
+    return graph.nodes.get(f"fn.{name}") if name else None
+
+
+def reject_fn_for_target(graph: Graph, target: str) -> None:
+    """Fn nodes are TS-only: other targets refuse, never ignore."""
+    fns = graph.by_kind("fn")
+    if fns:
+        raise ValueError(
+            f"fn nodes are not supported on the {target} target "
+            f"({', '.join(sorted(n.id for n in fns))}): custom logic "
+            f"is TypeScript-only; build --target ts or remove the fn")
+
+
+def used_fns(graph: Graph) -> list:
+    """Fn nodes actually used by an api (only these are imported)."""
+    seen, out = set(), []
+    for api in graph.by_kind("api"):
+        fn = fn_for(graph, api)
+        if fn is not None and fn.id not in seen:
+            seen.add(fn.id)
+            out.append(fn)
+    return sorted(out, key=lambda n: n.id)
+
+
 def port_timeout_ms(port) -> int:
     """Port latency budget (latency / latency_p95, ms) else 5000."""
     for key, item in (port.props.get("budget") or {}).items():
@@ -349,6 +376,98 @@ def _port_call_js(port, created_expr: str | None) -> str:
         + js_str("port " + port.name + " failed") + "});}")
 
 
+def _fn_validate_obj_js(var: str, ent: dict, fn_name: str,
+                        partial: bool = False) -> str:
+    """Strict fn-output validation: object, public keys only, exact
+    types. Failure is 502 (the fn broke its contract), never a crash
+    and never a partial write. `id` is server-owned: optional in fn
+    output, type-checked if present, overwritten by the handler."""
+    err = ('return send(502,{error:'
+           + js_str(f"fn {fn_name} returned invalid output") + "});")
+    known = ent["public_fields"]
+    lines = [
+        f'if({var}===null||typeof {var}!=="object"'
+        f'||Array.isArray({var})){err}',
+        f'for(const k of Object.keys({var}))'
+        f'if(!{json.dumps(known)}.includes(k)){err}',
+    ]
+    for fname in known:
+        spec = ent["fields"][fname]
+        check = _type_check_js(fname, spec)
+        required = (not partial and fname != "id"
+                    and not spec["optional"])
+        if required:
+            lines.append(
+                f'{{const v={var}[{js_str(fname)}];'
+                f'if(!({check})){err}}}')
+        else:
+            lines.append(
+                f'{{const v={var}[{js_str(fname)}];'
+                f'if(v!==undefined&&v!==null&&!({check})){err}}}')
+    return "".join(lines)
+
+
+def _fn_call_js(graph: Graph, model: dict, api, fn, subject_expr: str,
+                ent: dict, partial: bool = False) -> str:
+    """Call the custom fn with the public projection + ctx.
+
+    subject_expr is already secret-free by construction; when the fn
+    declares an input projection, only those fields are passed. The
+    result lands in `fnRes`, validated against the declared output
+    projection. Throw / timeout / invalid output -> 502, and the
+    caller invokes this before any write, so no partial write.
+    Timeout is the fn latency budget (else 5000ms); it bounds how
+    long the handler waits, it does not cancel the fn.
+    """
+    is_list = api.props["method"] == "GET" \
+        and (api.props.get("output") or "").startswith("[")
+    subject = subject_expr
+    in_ref = (fn.props.get("input") or "").strip("[]?")
+    if in_ref and not is_list and in_ref in model:
+        fields = list(model[in_ref]["fields"])
+        picks = ",".join(f'{js_str(f)}:_s[{js_str(f)}]' for f in fields)
+        subject = f'(()=>{{const _s={subject_expr};return {{{picks}}};}})()'
+    params = "{id}" if "{id}" in api.props["path"] else "{}"
+    ctx = (f'{{method:{js_str(api.props["method"])},'
+           f'path:{js_str(api.props["path"])},params:{params},'
+           f'auth:{{roles:{json.dumps(auth_roles(api))}}}}}')
+    call = (
+        f'let fnRes;try{{fnRes=await Promise.race(['
+        f'(async()=>__aksir_fn_{fn.name}({subject},{ctx}))(),'
+        f'new Promise((_,rej)=>setTimeout('
+        f'()=>rej(new Error("fn timeout")),{port_timeout_ms(fn)}))]);}}'
+        f'catch(e){{return send(502,{{error:'
+        + js_str(f"fn {fn.name} failed") + "});}")
+    out_ref = (fn.props.get("output") or "").strip("[]?")
+    if not out_ref:
+        return call
+    out_ent = model.get(out_ref, ent)
+    if is_list:
+        err = ('return send(502,{error:'
+               + js_str(f"fn {fn.name} returned invalid output") + "});")
+        call += (f'if(!Array.isArray(fnRes)){err}'
+                 f'for(const _row of fnRes){{'
+                 + _fn_validate_obj_js("_row", out_ent, fn.name)
+                 + "}")
+    else:
+        call += _fn_validate_obj_js("fnRes", out_ent, fn.name,
+                                    partial=partial)
+    return call
+
+
+def _bind_from_js(var: str, fname: str, spec: dict) -> str:
+    """SQL bind value for a field taken from a JS object variable."""
+    access = f'{var}[{js_str(fname)}]'
+    if fname == "id":
+        return "id"
+    if spec["type"] == "bool":
+        return f'{access}===undefined||{access}===null?null:({access}?1:0)'
+    if spec["type"] == "list":
+        return (f'{access}===undefined||{access}===null?null:'
+                f'JSON.stringify({access})')
+    return f'{access}??null'
+
+
 def _handlers_js(graph: Graph, model: dict) -> list[str]:
     handlers = []
     # Literal routes before {id} routes so /products/search is not
@@ -367,6 +486,7 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
         cond, extract = _route_match_js(api)
         guard = _auth_guard_js(api)
         port = port_for(graph, api)
+        fnn = fn_for(graph, api)
         single = "{id}" in api.props["path"]
         if method == "GET" and not single:
             count = f'SELECT COUNT(*) AS n FROM {sql_ident(ent["table"])}'
@@ -374,7 +494,13 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                     f'const total=db.prepare({js_str(count)}).get().n;'
                     f'const rows=db.prepare({js_str(select + " LIMIT ? OFFSET ?")})'
                     f'.all(limit,offset);' + _row_fix_js(ent))
-            if port is None:
+            if fnn is not None:
+                data = "fnRes" if fnn.props.get("output") else "rows"
+                handlers.append(
+                    f'if({cond}){{{guard}{page}'
+                    f'{_fn_call_js(graph, model, api, fnn, "rows", ent)}'
+                    f'return send(200,{{data:{data},total,limit,offset}});}}')
+            elif port is None:
                 handlers.append(
                     f'if({cond}){{{guard}{page}'
                     f'return send(200,{{data:rows,total,limit,offset}});}}')
@@ -385,14 +511,21 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                     f'port:portRes}});}}')
         elif method == "GET":
             where = select + f' WHERE {sql_ident("id")}=?'
+            if fnn is not None:
+                tail = (_fn_call_js(graph, model, api, fnn, "row", ent)
+                        + ('return send(200,{...row,...fnRes,id:row.id});}'
+                           if fnn.props.get("output")
+                           else 'return send(200,row);}'))
+            elif port:
+                tail = (f'{_port_call_js(port, "row")}'
+                        f'return send(200,{{...row,port:portRes}});}}')
+            else:
+                tail = 'return send(200,row);}'
             handlers.append(
                 f'if({cond}){{{guard}{extract}{_id_check_js(ent)}'
                 f'const row=db.prepare({js_str(where)}).get(id);'
                 f'if(!row)return send(404,{{error:"not found"}});'
-                f'const rows=[row];{_row_fix_js(ent)}'
-                + (f'{_port_call_js(port, "row")}'
-                   f'return send(200,{{...row,port:portRes}});}}'
-                   if port else 'return send(200,row);}'))
+                f'const rows=[row];{_row_fix_js(ent)}' + tail)
         elif method == "DELETE":
             delete = (f'DELETE FROM {sql_ident(ent["table"])} '
                       f'WHERE {sql_ident("id")}=?')
@@ -400,7 +533,12 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                       f'{sql_ident(ent["table"])} WHERE {sql_ident("id")}=?')
             port_call = ""
             final = '{deleted:true}'
-            if port:
+            if fnn is not None:
+                port_call = _fn_call_js(graph, model, api, fnn,
+                                        "{id}", ent)
+                if fnn.props.get("output"):
+                    final = '{deleted:true,fn:fnRes}'
+            elif port:
                 port_call = (f'const created={{id}};'
                              + _port_call_js(port, "created"))
                 final = '{deleted:true,port:portRes}'
@@ -419,14 +557,21 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
             pub_obj = ",".join(
                 f'{js_str(f)}:{_pub_js(f, ent["fields"][f])}'
                 for f in ent["public_fields"])
+            def bind(f):
+                # With a transforming fn, public fields are written
+                # from the merged fn output; secret/pii fields still
+                # come from the validated body, never from the fn.
+                if fnn is not None and fnn.props.get("output") \
+                        and not partial and f in ent["public_fields"]:
+                    return _bind_from_js("created", f, ent["fields"][f])
+                return _bind_js(f, ent["fields"][f])
             if method == "POST":
                 all_fields = list(ent["fields"])
                 cols = ",".join(sql_ident(f) for f in all_fields)
                 marks = ",".join("?" * len(all_fields))
                 write = (f'INSERT INTO {sql_ident(ent["table"])}({cols})'
                          f'VALUES({marks})')
-                vals = ",".join(_bind_js(f, ent["fields"][f])
-                                for f in all_fields)
+                vals = ",".join(bind(f) for f in all_fields)
                 pre = 'const id=randomUUID();'
                 status = 201
             else:
@@ -441,7 +586,7 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                     write = (f'UPDATE {sql_ident(ent["table"])} SET {sets} '
                              f'WHERE {sql_ident("id")}=?')
                     vals = ",".join(
-                        [_bind_js(f, ent["fields"][f]) for f in fields]
+                        [bind(f) for f in fields]
                         + ["id"])
                 exists = (f'SELECT {sql_ident("id")} FROM '
                           f'{sql_ident(ent["table"])} '
@@ -450,7 +595,30 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                        f'if(!db.prepare({js_str(exists)}).get(id))'
                        f'return send(404,{{error:"not found"}});')
                 status = 200
-            if port is None:
+            if fnn is not None:
+                if partial:
+                    pub_list = json.dumps(ent["public_fields"])
+                    subject = (f'(()=>{{const _s={{id}};'
+                               f'for(const k of Object.keys(b))'
+                               f'if({pub_list}.includes(k))_s[k]=b[k];'
+                               f'return _s;}})()')
+                    port_call = _fn_call_js(
+                        graph, model, api, fnn, subject, ent, partial=True)
+                    if fnn.props.get("output"):
+                        port_call += (
+                            'for(const k of Object.keys(fnRes))'
+                            'if(k!=="id")b[k]=fnRes[k];')
+                    created = "row"
+                else:
+                    port_call = (
+                        f'const created={{{pub_obj}}};'
+                        + _fn_call_js(graph, model, api, fnn,
+                                      "created", ent))
+                    if fnn.props.get("output"):
+                        port_call += ('Object.assign(created,fnRes);'
+                                      'created.id=id;')
+                    created = "created"
+            elif port is None:
                 created = f'{{{pub_obj}}}'
                 port_call = ""
                 if partial:
@@ -479,9 +647,9 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                     f'.run(..._keys.map(k=>_binds[k]),id);'
                     f'const row=db.prepare({js_str(where)}).get(id);'
                     f'const rows=[row];{_row_fix_js(ent)}')
-                # Port call must precede the write; it needs the
+                # Port/fn call must precede the write; it needs the
                 # would-be public projection, built from b + id.
-                if port:
+                if port or fnn is not None:
                     write_js = port_call + write_js
                     port_call = ""
             else:
@@ -522,7 +690,15 @@ def _server_ts(graph: Graph, model: dict) -> str:
         for route, _name, html_text in pages) + "}"
     first_route = pages[0][0] if pages else "/"
     handlers = "\n".join(_handlers_js(graph, model))
+    # Custom-logic imports: module paths are relative to this
+    # generated server.ts (the build out dir); build copies nothing,
+    # the user places the hand-written file at that relative path.
+    fn_imports = "\n".join(
+        f'import {{{fn.props["export"]} as __aksir_fn_{fn.name}}} '
+        f'from {js_str(fn.props["module"])};'
+        for fn in used_fns(graph))
     return f"""// Generated by Aksir from graph {graph.hash} - do not edit.
+{fn_imports}
 import {{createServer}} from "node:http";
 import {{DatabaseSync}} from "node:sqlite";
 import {{randomUUID,createHash,timingSafeEqual}} from "node:crypto";

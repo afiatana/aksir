@@ -76,7 +76,7 @@ def _entity_ref(type_name: str | None) -> str | None:
     return "entity." + type_name.strip("[]?")
 
 
-def _edges_out(node: Node) -> list[dict]:
+def _edges_out(graph: Graph, node: Node) -> list[dict]:
     p, edges = node.props, []
     def add(rel: str, target: str | None):
         if target:
@@ -84,8 +84,10 @@ def _edges_out(node: Node) -> list[dict]:
     if node.kind == "api":
         add("input", _entity_ref(p.get("input")))
         add("output", _entity_ref(p.get("output")))
-        add("uses", f"port.{p['uses']}" if p.get("uses") else None)
-    elif node.kind == "port":
+        if p.get("uses"):
+            kind = "fn" if f"fn.{p['uses']}" in graph.nodes else "port"
+            add("uses", f"{kind}.{p['uses']}")
+    elif node.kind in ("port", "fn"):
         add("input", _entity_ref(p.get("input")))
         add("output", _entity_ref(p.get("output")))
     elif node.kind == "ui":
@@ -131,7 +133,7 @@ def explain_node(graph: Graph, node_id: str,
         return None
     incoming = []
     for other in graph.nodes.values():
-        for edge in _edges_out(other):
+        for edge in _edges_out(graph, other):
             if edge["node"] == node_id:
                 incoming.append({"rel": edge["rel"], "node": other.id})
     history = []
@@ -157,7 +159,7 @@ def explain_node(graph: Graph, node_id: str,
         "capabilities": sorted(node.props.get("cap", [])),
         "auth": sorted(node.props.get("auth", [])),
         "budget": node.props.get("budget", {}),
-        "edges_out": _edges_out(node),
+        "edges_out": _edges_out(graph, node),
         "edges_in": sorted(incoming, key=lambda e: (e["rel"], e["node"])),
         "provenance": history,
     }

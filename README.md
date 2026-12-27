@@ -46,6 +46,19 @@ npm package is prepared but not yet published (registry account pending).
   server-side invocation, plus OpenAPI, MCP tool definitions, and a
   typed client. Generated servers size-cap and strictly type-validate
   request bodies and answer 500 instead of dying on handler errors.
+- **Custom-logic escape hatch.** A typed `fn` node points at
+  hand-written TypeScript (`fn applyDiscount ./handlers.ts#applyDiscount
+  <- ProductPublic -> ProductPublic`); an api `uses` it like a port.
+  The fn receives only the public projection (secret/pii never cross)
+  plus ctx, its return value is validated against the declared output
+  projection and merged before the write, and throw/timeout/invalid
+  output answers 502 with no partial write. Fn caps must be a subset
+  of the api's caps and cpu composes api->fn, so the hatch does not
+  bypass capability or budget checks — but caps do not sandbox the
+  code at runtime. TypeScript target only; Rust/WASM builds refuse fn
+  nodes clearly. Module paths are relative to the generated
+  `server.ts` and the build copies nothing. Example:
+  `examples/shop-discount.aks` + `examples/handlers.ts`.
 - **Robotics envelope simulation.** Declared sensor/actuator limits and
   control-loop safety envelopes are checked and simulated in a
   deterministic digital twin. This is simulation, not safety
@@ -86,8 +99,6 @@ Claude Code one-liner: `claude mcp add aksir -- aksir mcp`.
   per-user identity/audit — today auth is shared bearer role tokens only.
 - Real-app basics beyond CRUD: primary keys/constraints beyond types,
   relations, filtering/sorting, path parameters other than `{id}`.
-- A custom-logic escape hatch (typed node pointing at hand-written code)
-  so systems are not capped at simple CRUD.
 - Runtime budget enforcement, realtime channels, ROS 2/DDS/MQTT
   adapters, GPU/VRAM budget algebra, destructive/rename migrations,
   and formal proof for critical modules.

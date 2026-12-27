@@ -20,7 +20,7 @@ header          = "aksir 1" , newline ;   (* first non-blank,
                                              non-comment line, exact *)
 line            = blank | comment | node ;
 comment         = "#" , { any-char } , newline ;
-node            = app | entity | api | ui | port
+node            = app | entity | api | ui | port | fn
                 | sensor | actuator | control-loop ;
 
 (* Blocks: budget/cap/fields/limit/safety/auth blocks are extracted from
@@ -56,6 +56,26 @@ port            = "port" , name , port-method , url ,
                   [ "<-" , type-ref ] , [ "->" , type-ref ] ,
                   [ cap-block ] , [ budget-block ] ;
 port-method     = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" ;
+
+fn              = "fn" , name , fn-target ,
+                  [ "<-" , type-ref ] , [ "->" , type-ref ] ,
+                  [ cap-block ] , [ budget-block ] ;
+                (* custom-logic escape hatch, TypeScript target only;
+                   an api "uses" a port or an fn. Declared input/
+                   output entities are projections of the api subject
+                   entity: subset of its public fields, same types,
+                   no secret/pii fields - checker-enforced. *)
+fn-target       = fn-module , "#" , name ;
+fn-module       = ( "./" | "../" , [ "../" , [ "../" ] ] ) ,
+                  { fn-segment , "/" } , fn-file ;
+fn-segment      = fn-char , { fn-char } ;
+fn-file         = fn-char , { fn-char } ,
+                  ( ".ts" | ".mts" | ".js" | ".mjs" ) ;
+fn-char         = letter | digit | "." | "_" | "-" ;
+                (* relative to the generated server.ts; no absolute
+                   paths, quotes, backticks, ${}, semicolons, or dot
+                   segments after the leading ./ or ../ run; export
+                   is a plain non-reserved identifier *)
 
 sensor          = "sensor" , name , name , signal-type ,
                   [ cap-block ] , [ limit-block ] , [ budget-block ] ;
@@ -177,7 +197,12 @@ unit            = letter , { letter | "/" } ;
    - node caps subset of app grants, when declared   (AKS-CAP-002)
    - secret/pii never reaches ui fields              (AKS-FLOW-001)
    - secret/pii never egresses through a port input  (AKS-FLOW-002)
-   - composed cpu (api, ui->api, api->port) within
+   - secret/pii never crosses an fn input/output type (AKS-FLOW-003)
+   - fn module#export target is a safe relative path  (AKS-FN-001)
+   - fn input/output are projections of the subject   (AKS-FN-002)
+   - fn caps subset of using api caps; cpu api->fn    (AKS-CAP-001,
+     composes like api->port                           AKS-BUDGET-001)
+   - composed cpu (api, ui->api, api->port/fn) within
      the app cpu bound, path named                   (AKS-BUDGET-001)
    - control-loop cpu within its period              (AKS-BUDGET-002)
    - actuator limit envelope present                 (AKS-SAFE-001)
