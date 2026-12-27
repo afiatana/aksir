@@ -19,6 +19,7 @@ import json
 import pathlib
 
 from .codegen import _entity_model, _index_html
+from .interop import emit_interop
 from .parser import Graph
 
 _RUNTIME = r'''
@@ -227,4 +228,4 @@ def build_wasm(graph: Graph, out_dir: str) -> list[str]:
     (out / "graph.json").write_text(json.dumps(
         {"graph_hash": graph.hash, "nodes": sorted(graph.nodes)},
         indent=2) + "\n", encoding="utf-8")
-    return ["main.rs", "host.mjs", "index.html", "graph.json"]
+    return ["main.rs", "host.mjs", "index.html", "graph.json"] + emit_interop(graph, out_dir)

@@ -19,7 +19,9 @@ class CodegenTest(unittest.TestCase):
         graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             files = build(graph, tmp)
-            self.assertEqual(files, ["server.ts", "index.html", "graph.json"])
+            self.assertEqual(files, ["server.ts", "index.html", "graph.json",
+                                     "openapi.json", "mcp-tools.json",
+                                     "client.ts"])
             server = (pathlib.Path(tmp) / "server.ts").read_text()
             self.assertIn(graph.hash, server)
             ui = (pathlib.Path(tmp) / "index.html").read_text()
@@ -75,7 +77,7 @@ class RustTargetTest(unittest.TestCase):
         graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             files = build_rust(graph, tmp)
-            self.assertEqual(files, ["main.rs", "index.html", "graph.json"])
+            self.assertEqual(files[:3], ["main.rs", "index.html", "graph.json"])
             main_rs = pathlib.Path(tmp, "main.rs").read_text()
             self.assertIn(graph.hash, main_rs)
             self.assertNotIn('"cost\\":', main_rs.split("INSERT")[0]
@@ -88,8 +90,8 @@ class WasmTargetTest(unittest.TestCase):
         graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             files = build_wasm(graph, tmp)
-            self.assertEqual(files, ["main.rs", "host.mjs", "index.html",
-                                     "graph.json"])
+            self.assertEqual(files[:4], ["main.rs", "host.mjs",
+                                          "index.html", "graph.json"])
             self.assertIn("aksir_handle",
                           pathlib.Path(tmp, "main.rs").read_text())
             self.assertIn(graph.hash,

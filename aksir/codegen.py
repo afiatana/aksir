@@ -11,6 +11,7 @@ import json
 import pathlib
 import re
 
+from .interop import emit_interop
 from .parser import Graph
 
 _SQL_TYPES = {"uuid": "TEXT", "str": "TEXT", "money": "REAL",
@@ -181,4 +182,4 @@ def build(graph: Graph, out_dir: str) -> list[str]:
         {"graph_hash": graph.hash,
          "nodes": [graph.nodes[k].canonical() for k in sorted(graph.nodes)]},
         indent=2), encoding="utf-8")
-    return ["server.ts", "index.html", "graph.json"]
+    return ["server.ts", "index.html", "graph.json"] + emit_interop(graph, out_dir)

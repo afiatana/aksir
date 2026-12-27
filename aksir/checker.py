@@ -32,6 +32,7 @@ def check(graph: Graph) -> list[dict]:
     app_caps = set(app.props.get("cap", []))
     entities = {n.name: n for n in graph.by_kind("entity")}
     apis = {n.name: n for n in graph.by_kind("api")}
+    ports = {n.name: n for n in graph.by_kind("port")}
 
     # --- references -----------------------------------------------------
     for api in graph.by_kind("api"):
@@ -108,6 +109,55 @@ def check(graph: Graph) -> list[dict]:
                     "remove the field from the ui binding or add a "
                     "declassification policy"))
 
+    # --- interop ports ----------------------------------------------------
+    for port in graph.by_kind("port"):
+        for slot in ("input", "output"):
+            ref = _entity_ref(port.props.get(slot))
+            if ref and ref not in entities:
+                diags.append(_diag(
+                    "AKS-REF-001", port,
+                    f"{slot} references unknown entity {ref}",
+                    f"declare entity {ref} or fix the type"))
+        declared = set(port.props.get("cap", []))
+        if "net.egress" not in declared:
+            diags.append(_diag(
+                "AKS-CAP-001", port,
+                "an external port requires net.egress, "
+                f"declared: {sorted(declared) or 'none'}",
+                "add net.egress to the cap block; egress must be explicit"))
+        if app_caps and not declared <= app_caps:
+            diags.append(_diag(
+                "AKS-CAP-002", port,
+                f"capabilities {sorted(declared - app_caps)} exceed "
+                f"what app grants {sorted(app_caps)}",
+                "grant them on the app node or drop them here"))
+        ref = _entity_ref(port.props.get("input"))
+        entity = entities.get(ref) if ref else None
+        if entity:
+            for fname, spec in entity.props["fields"].items():
+                if spec["label"] in ("secret", "pii"):
+                    diags.append(_diag(
+                        "AKS-FLOW-002", port,
+                        f"{spec['label']} field {ref}.{fname} would egress "
+                        f"to {port.props['url']}",
+                        "send a projection entity without secret/pii "
+                        "fields, or add a declassification policy"))
+    for api in graph.by_kind("api"):
+        uses = api.props.get("uses")
+        if not uses:
+            continue
+        if uses not in ports:
+            diags.append(_diag(
+                "AKS-REF-001", api,
+                f"uses unknown port {uses}",
+                f"declare port {uses} or fix the uses clause"))
+            continue
+        if "net.egress" not in set(api.props.get("cap", [])):
+            diags.append(_diag(
+                "AKS-CAP-001", api,
+                f"using port {uses} requires net.egress on the api too",
+                "add net.egress to the api cap block"))
+
     # --- budgets ----------------------------------------------------------
     app_cpu = app_budget.get("cpu", {}).get("value")
     if app_cpu is not None:
@@ -120,6 +170,19 @@ def check(graph: Graph) -> list[dict]:
                     "raise the app cpu bound or cut this api's cost "
                     "(pagination, caching, narrower query)",
                     path=[app.id, api.id]))
+        for api in graph.by_kind("api"):
+            port = ports.get(api.props.get("uses") or "")
+            if not port:
+                continue
+            api_cpu = api.props.get("budget", {}).get("cpu", {}).get("value", 0)
+            port_cpu = port.props.get("budget", {}).get("cpu", {}).get("value")
+            if port_cpu is not None and api_cpu + port_cpu > app_cpu:
+                diags.append(_diag(
+                    "AKS-BUDGET-001", api,
+                    f"cpu path {api_cpu + port_cpu:g}ms/req via port "
+                    f"{port.name} exceeds app bound {app_cpu:g}ms/req",
+                    "raise the app cpu bound or cut cost on this path",
+                    path=[api.id, port.id]))
         # composed path: ui -> form/list api cpu sums along the call path
         for ui in graph.by_kind("ui"):
             ui_cpu = ui.props.get("budget", {}).get("cpu", {}).get("value", 0)

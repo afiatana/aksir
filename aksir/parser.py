@@ -120,11 +120,21 @@ def parse(source: str) -> Graph:
         elif kind == "api":
             m = re.match(
                 r"api\s+(\w+)\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+)"
-                r"(?:\s*<-\s*(\[?\w+\]?))?(?:\s*->\s*(\[?\w+\]?))?$", head)
+                r"(?:\s*<-\s*(\[?\w+\]?))?(?:\s*->\s*(\[?\w+\]?))?(?:\s+uses\s+(\w+))?$", head)
             if not m:
                 raise ParseError(lineno, f"malformed api: {line}")
             graph.add(Node(f"api.{m.group(1)}", "api", m.group(1), {
                 "method": m.group(2), "path": m.group(3),
+                "input": m.group(4), "output": m.group(5),
+                "uses": m.group(6), "cap": caps, "budget": budget}), lineno)
+        elif kind == "port":
+            m = re.match(
+                r"port\s+(\w+)\s+(GET|POST|PUT|PATCH|DELETE)\s+(\S+)"
+                r"(?:\s*<-\s*(\[?\w+\]?))?(?:\s*->\s*(\[?\w+\]?))?$", head)
+            if not m:
+                raise ParseError(lineno, f"malformed port: {line}")
+            graph.add(Node(f"port.{m.group(1)}", "port", m.group(1), {
+                "method": m.group(2), "url": m.group(3),
                 "input": m.group(4), "output": m.group(5),
                 "cap": caps, "budget": budget}), lineno)
         elif kind == "ui":

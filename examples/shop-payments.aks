@@ -1,0 +1,8 @@
+aksir 1
+app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req } cap { db.read, db.write, net.egress, api.read, api.write }
+entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
+entity Receipt { id: uuid, total: money, status: str(1..32) }
+api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
+api checkout POST /checkout <- Product -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
+port chargePayment POST https://payments.example.com/charge <- Receipt -> Receipt cap { net.egress } budget { cpu: 20ms/req }
+ui productsPage /products list Product fields { name, price } cap { api.read }

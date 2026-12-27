@@ -194,3 +194,21 @@ here but implemented in Phase 3.
 2. Patch conflict resolution when two agents patch sibling nodes.
 3. How much of the checker must be proved vs. property-tested.
 4. Edge profile: `no_std` runtime size ceiling and energy accounting.
+
+## Interop ports (Phase 3, implemented 27 December 2026)
+
+```aks
+port chargePayment POST https://payments.example.com/charge <- Receipt -> Receipt cap { net.egress } budget { cpu: 20ms/req }
+api checkout POST /checkout <- Product -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
+```
+
+Checker rules: a port requires `net.egress` on itself and on any api that
+`uses` it (AKS-CAP-001); secret/pii fields of the port input entity are
+rejected as egress (AKS-FLOW-002) - send a projection entity instead;
+composed cpu budget along api -> port is checked against the app bound
+(AKS-BUDGET-001 with path). Every build target emits `openapi.json`,
+`mcp-tools.json`, and a typed `client.ts` beside the generated system,
+secret/pii fields excluded from all three. Example:
+`examples/shop-payments.aks`. Not yet generated: server-side invocation
+of the port from the using api handler - the port is currently a checked
+contract plus client/tool surface.
