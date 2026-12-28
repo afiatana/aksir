@@ -32,7 +32,7 @@ class CodegenTest(unittest.TestCase):
         graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             build(graph, tmp)
-            env = {**os.environ, "PORT": "8793",
+            env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": "8793",
                    "AKSIR_DB": str(pathlib.Path(tmp) / "test.db")}
             proc = subprocess.Popen(
                 ["node", "server.ts"], cwd=tmp, env=env,
@@ -52,7 +52,7 @@ class CodegenTest(unittest.TestCase):
                     "http://localhost:8793/products",
                     data=json.dumps({"name": "Kopi", "price": 15000,
                                      "cost": 9000}).encode(),
-                    headers={"content-type": "application/json"})
+                    headers={"content-type": "application/json", "authorization": "Bearer local-test"})
                 created = json.loads(urllib.request.urlopen(req).read())
                 self.assertEqual(created["name"], "Kopi")
                 self.assertNotIn("cost", created)  # secret excluded

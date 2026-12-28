@@ -287,7 +287,7 @@ h1{font-size:142px;font-weight:600;line-height:142px;margin:0;letter-spacing:-2.
 </head>
 <body>
 <aside class="announce" id="announce" aria-label="Announcement">
-<p><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">Explore v0.4.0 with responsive CRUD, patch previews and build verification →</a></p>
+<p><a href="https://github.com/afiatana/aksir" target="_blank" rel="noopener noreferrer">Upgrade to v0.4.1 for explicit write permissions and safer updates →</a></p>
 <button type="button" id="announceClose" aria-label="Close">×</button>
 </aside>
 <header class="site-header">
@@ -582,7 +582,7 @@ code: [
 "api listProducts GET /products -> [Product]",
 "    cap { db.read }",
 "",
-"api createProduct POST /products <- Product -> Product",
+"api createProduct POST /products <- Product -> Product auth { admin }",
 "    cap { db.write }",
 "",
 "ui productsPage /products",
@@ -610,7 +610,7 @@ code: [
 "    cap { net.egress } budget { cpu: 20ms }",
 "",
 "api checkout POST /checkout <- Order -> Receipt",
-"    uses chargePayment",
+"    uses chargePayment auth { admin }",
 "    cap { db.write, net.egress }"
 ].join("\n"),
 output: "$ aksir check examples/shop-payments.aks --json\n{\"ok\": true, \"diagnostics\": []}\n\nsecret \"cardToken\" is refused at the port boundary:\nAKS-FLOW-002 would reject any graph that lets it egress.\nEmitted: openapi.json (3.1) · mcp-tools.json · client.ts"
@@ -639,7 +639,7 @@ output: "$ aksir simulate examples/robot.aks --json\n{\"loop\": \"control-loop.d
 name: "Delta patch",
 code: [
 "{",
-"  \"base\": \"sha256:92f44fcb88b317e42f95e08f52002eb85a5aa18fd1b30b2c83c6549a53e07610\",",
+"  \"base\": \"sha256:93f03b7408074999d3a730bce9161ac5f01f84c840047b9b9db7d92a6b97b468\",",
 "  \"provenance\": {",
 "    \"agent\": \"example\",",
 "    \"intent\": \"add product search\",",

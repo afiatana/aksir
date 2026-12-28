@@ -39,8 +39,9 @@ label           = "public" | "internal" | "secret" | "pii" ;
 api             = "api" , name , api-method , path ,
                   [ "<-" , type-ref ] , [ "->" , type-ref ] ,
                   [ "uses" , name ] ,
-                  [ auth-block ] , [ cap-block ] , [ budget-block ] ;
-                (* no auth-block = public endpoint *)
+                  [ auth-block | "public" ] , [ cap-block ] , [ budget-block ] ;
+                (* GET defaults to public. Writes require an access declaration.
+                   POST/PUT/PATCH with secret or pii inputs require auth. *)
 api-method      = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" ;
                 (* PUT/PATCH/DELETE require a {id} path segment;
                    POST forbids one; GET with {id} = single,

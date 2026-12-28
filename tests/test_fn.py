@@ -43,7 +43,7 @@ def request(method, url, payload=None):
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(
         url, data=data, method=method,
-        headers={"content-type": "application/json"})
+        headers={"content-type": "application/json", "authorization": "Bearer local-test"})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
@@ -79,7 +79,7 @@ class FnServerTest(unittest.TestCase):
         else:
             (pathlib.Path(tmp) / "handlers.ts").write_text(handlers)
         port = free_port()
-        env = {**os.environ, "PORT": str(port),
+        env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
                "AKSIR_DB": str(pathlib.Path(tmp) / "test.db")}
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
@@ -149,7 +149,7 @@ BASE = """aksir 1
 app shop budget { cpu: 50ms/req } cap { db.read, db.write, net.egress }
 entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
 entity ProductPublic { id: uuid, name: str(1..120), price: money }
-api createProduct POST /products <- Product -> Product uses applyDiscount cap { db.write } budget { cpu: 15ms/req }
+api createProduct POST /products <- Product -> Product uses applyDiscount auth { admin } cap { db.write } budget { cpu: 15ms/req }
 """
 
 

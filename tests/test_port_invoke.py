@@ -71,7 +71,7 @@ class MockPort:
 def post(url, payload):
     req = urllib.request.Request(
         url, data=json.dumps(payload).encode(),
-        headers={"content-type": "application/json"}, method="POST")
+        headers={"content-type": "application/json", "authorization": "Bearer local-test"}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
@@ -101,7 +101,7 @@ class TypeScriptPortInvokeTest(unittest.TestCase):
     def run_server(self, tmp, mock_url):
         build(payments_graph(), tmp)
         port = free_port()
-        env = {**os.environ, "PORT": str(port),
+        env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
                "AKSIR_DB": str(pathlib.Path(tmp) / "test.db"),
                "AKSIR_PORT_CHARGE_PAYMENT_URL": mock_url}
         proc = subprocess.Popen(
@@ -153,7 +153,7 @@ class RustPortInvokeTest(unittest.TestCase):
                  "-o", "app"], cwd=tmp, check=True,
                 capture_output=True, timeout=180)
             port = free_port()
-            env = {**os.environ, "PORT": str(port),
+            env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
                    "AKSIR_DB": str(pathlib.Path(tmp) / "test.db"),
                    "AKSIR_PORT_CHARGE_PAYMENT_URL": mock.url}
             proc = subprocess.Popen(
@@ -178,7 +178,7 @@ class RustPortInvokeTest(unittest.TestCase):
                  "-o", "app"], cwd=tmp, check=True,
                 capture_output=True, timeout=180)
             port = free_port()
-            env = {**os.environ, "PORT": str(port),
+            env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
                    "AKSIR_DB": str(pathlib.Path(tmp) / "test.db")}
             env.pop("AKSIR_PORT_CHARGE_PAYMENT_URL", None)
             proc = subprocess.Popen(

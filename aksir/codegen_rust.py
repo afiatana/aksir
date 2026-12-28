@@ -710,46 +710,7 @@ def _handlers(graph: Graph, model: dict) -> str:
                 sqlite3_step(stmt);
                 sqlite3_finalize(stmt);
             }}"""
-            elif method == "PUT":
-                fields = [f for f in ent["fields"] if f != "id"]
-                for idx, fname in enumerate(fields, start=1):
-                    binds.append(_bind_code(
-                        fname, ent["fields"][fname],
-                        field_codes[fname][1], idx))
-                binds.append(
-                    f'{{let c=CString::new(id.as_str())'
-                    f'.unwrap_or_default();'
-                    f'sqlite3_bind_text(stmt,{len(fields) + 1},'
-                    f'c.as_ptr(),-1,TRANSIENT);}}')
-                sets = ",".join(f'{sql_ident(f)}=?' for f in fields)
-                write_sql = (f'UPDATE {sql_ident(ent["table"])} SET {sets} '
-                             f'WHERE {sql_ident("id")}=?')
-                exists = (f'SELECT {sql_ident("id")} FROM '
-                          f'{sql_ident(ent["table"])} '
-                          f'WHERE {sql_ident("id")}=?')
-                pre = extract + f"""
-            let stmt = prepare({rust_str(exists)});
-            let found = unsafe {{
-                let c = CString::new(id.as_str()).unwrap_or_default();
-                sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
-                let f = sqlite3_step(stmt) == 100;
-                sqlite3_finalize(stmt); f
-            }};
-            if !found {{
-                return respond(&mut stream, 404, "application/json",
-                               "{{\\"error\\":\\"not found\\"}}");
-            }}"""
-                status = 200
-                created_expr = ('format!("{{{}}}", [' + parts
-                                + '].join(","))')
-                write_js = f"""
-            let stmt = prepare({rust_str(write_sql)});
-            unsafe {{
-                {"".join(binds)}
-                sqlite3_step(stmt);
-                sqlite3_finalize(stmt);
-            }}"""
-            else:  # PATCH: dynamic SET from provided fields only
+            else:  # PUT replaces public fields, PATCH only updates supplied keys.
                 exists = (f'SELECT {sql_ident("id")} FROM '
                           f'{sql_ident(ent["table"])} '
                           f'WHERE {sql_ident("id")}=?')
@@ -771,25 +732,26 @@ def _handlers(graph: Graph, model: dict) -> str:
                     if fname == "id":
                         continue
                     bind = field_codes[fname][1]
-                    if bind == "text":
-                        value = (f'v_{fname}.clone().map(Bind::Text)'
-                                 f'.unwrap_or(Bind::Null)')
-                    elif bind == "bool":
-                        value = (f'v_{fname}.map(Bind::Bool)'
-                                 f'.unwrap_or(Bind::Null)')
+                    sensitive = spec["label"] in ("secret", "pii")
+                    variant = {"text": "Text", "bool": "Bool", "num": "Num"}[bind]
+                    var = f"v_{fname}" + (".clone()" if bind == "text" else "")
+                    if partial or spec["optional"] or sensitive:
+                        value = f"{var}.map(Bind::{variant}).unwrap_or(Bind::Null)"
                     else:
-                        value = (f'v_{fname}.map(Bind::Num)'
-                                 f'.unwrap_or(Bind::Null)')
-                    arms.append(
-                        f'if has_key(&body,{rust_str(fname)}) {{ '
-                        f'sets.push({rust_str(sql_ident(fname) + "=?")}); '
-                        f'binds.push({value}); }}')
+                        value = f"Bind::{variant}({var})"
+                    add = (f'sets.push({rust_str(sql_ident(fname) + "=?")}); '
+                           f'binds.push({value});')
+                    if partial or sensitive:
+                        add = f'if has_key(&body,{rust_str(fname)}) {{ {add} }}'
+                    arms.append(add)
                 where = select + f' WHERE {sql_ident("id")}=?'
-                created_expr = 'row.clone()'
+                created_expr = ('row.clone()' if partial else
+                                'format!("{{{}}}", [' + parts + '].join(","))')
                 write_js = f"""
             let mut sets: Vec<&str> = Vec::new();
             let mut binds: Vec<Bind> = Vec::new();
             {"".join(arms)}
+            if !sets.is_empty() {{
             binds.push(Bind::Text(id.clone()));
             let sql = format!("UPDATE {{}} SET {{}} WHERE {{}}=?",
                 {rust_str(sql_ident(ent["table"]))}, sets.join(","),
@@ -797,6 +759,9 @@ def _handlers(graph: Graph, model: dict) -> str:
             let stmt = prepare(&sql);
             bind_all(stmt, &binds);
             unsafe {{ sqlite3_step(stmt); sqlite3_finalize(stmt); }}
+            }}"""
+                if partial:
+                    write_js += f"""
             let stmt = prepare({rust_str(where)});
             unsafe {{
                 let c = CString::new(id.as_str()).unwrap_or_default();

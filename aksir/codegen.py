@@ -85,6 +85,12 @@ def _list_elem(t: str) -> str | None:
 
 
 def _entity_model(graph: Graph) -> dict:
+    # Direct Python callers can build without going through the CLI or MCP.
+    from .checker import write_access_errors
+    errors = write_access_errors(graph)
+    if errors:
+        first = errors[0]
+        raise ValueError(f"{first['code']} {first['node']}: {first['message']}")
     model = {}
     for ent in graph.by_kind("entity"):
         fields = {}
@@ -617,19 +623,6 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                 pre = 'const id=randomUUID();'
                 status = 201
             else:
-                fields = [f for f in ent["fields"] if f != "id"]
-                if partial:
-                    # Only provided fields update; bind list is built
-                    # at runtime from the validated body keys.
-                    write = None
-                    vals = None
-                else:
-                    sets = ",".join(f'{sql_ident(f)}=?' for f in fields)
-                    write = (f'UPDATE {sql_ident(ent["table"])} SET {sets} '
-                             f'WHERE {sql_ident("id")}=?')
-                    vals = ",".join(
-                        [bind(f) for f in fields]
-                        + ["id"])
                 exists = (f'SELECT {sql_ident("id")} FROM '
                           f'{sql_ident(ent["table"])} '
                           f'WHERE {sql_ident("id")}=?')
@@ -672,30 +665,31 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                              + _port_call_js(port, "created"))
                 if partial:
                     created = '{...row,port:portRes}'
-            if partial:
-                bind_map = "{" + ",".join(
-                    f'{js_str(f)}:{_bind_js(f, ent["fields"][f])}'
-                    for f in ent["fields"] if f != "id") + "}"
+            if method in ("PUT", "PATCH"):
+                # PUT replaces public fields, PATCH changes only supplied keys.
+                # Never mention omitted private columns in SET, even for triggers.
+                fields = [f for f in ent["fields"] if f != "id"]
+                bind_map = "{" + ",".join(f'{js_str(f)}:{bind(f)}' for f in fields) + "}"
                 col_map = "{" + ",".join(
-                    f'{js_str(f)}:{js_str(sql_ident(f))}'
-                    for f in ent["fields"] if f != "id") + "}"
-                where = select + f' WHERE {sql_ident("id")}=?'
+                    f'{js_str(f)}:{js_str(sql_ident(f))}' for f in fields) + "}"
+                keys = "Object.keys(b)"
+                if not partial:
+                    public = [f for f in fields if f in ent["public_fields"]]
+                    keys = (f'{json.dumps(fields)}.filter(k=>'
+                            f'{json.dumps(public)}.includes(k)||Object.hasOwn(b,k))')
                 write_js = (
                     f'const _binds={bind_map};const _cols={col_map};'
-                    f'const _keys=Object.keys(b);'
-                    f'db.prepare({js_str("UPDATE " + sql_ident(ent["table"]) + " SET ")}'
+                    f'const _keys={keys};'
+                    f'if(_keys.length)db.prepare({js_str("UPDATE " + sql_ident(ent["table"]) + " SET ")}'
                     f'+_keys.map(k=>_cols[k]+"=?").join(",")'
                     f'+{js_str(" WHERE " + sql_ident("id") + "=?")})'
-                    f'.run(..._keys.map(k=>_binds[k]),id);'
-                    f'const row=db.prepare({js_str(where)}).get(id);'
-                    f'const rows=[row];{_row_fix_js(ent)}')
-                # Port/fn call must precede the write; it needs the
-                # would-be public projection, built from b + id.
-                if port or fnn is not None:
-                    write_js = port_call + write_js
-                    port_call = ""
+                    f'.run(..._keys.map(k=>_binds[k]),id);')
+                if partial:
+                    where = select + f' WHERE {sql_ident("id")}=?'
+                    write_js += (f'const row=db.prepare({js_str(where)}).get(id);'
+                                 f'const rows=[row];{_row_fix_js(ent)}')
             else:
-                write_js = (f'db.prepare({js_str(write)}).run({vals});')
+                write_js = f'db.prepare({js_str(write)}).run({vals});'
             handlers.append(
                 f'if({cond}){{{guard}'
                 + (pre if method != "POST" else "")

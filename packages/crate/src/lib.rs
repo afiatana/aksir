@@ -366,6 +366,36 @@ impl Graph {
 /// Checker subset: secret/pii entity fields must not be bound into a UI.
 pub fn check(graph: &Graph) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    for node in graph.nodes.values().filter(|n| n.kind == "api") {
+        let words: Vec<_> = node.line.split_whitespace().collect();
+        let method = words.get(2).copied().unwrap_or_default();
+        let auth = block(&node.line, "auth").is_some();
+        // Only the marker in the API head counts, never a role or a type name.
+        let head: Vec<_> = words.iter().skip(4).copied()
+            .take_while(|w| !matches!(*w, "auth" | "cap" | "budget") && !w.contains('{'))
+            .collect();
+        let public = head.last() == Some(&"public")
+            && !matches!(head.iter().rev().nth(1).copied(), Some("<-" | "->" | "uses"));
+        if (auth && public) || (method != "GET" && !auth && !public) {
+            diags.push(Diagnostic {
+                code: "AKS-AUTH-003", node: node.id.clone(),
+                rule: "ambiguous or missing API access declaration".into(),
+                repair: "choose auth { admin } or explicit public for non-sensitive writes",
+            });
+        }
+        if !auth && matches!(method, "POST" | "PUT" | "PATCH")
+            && head.windows(2).any(|pair| {
+                matches!(pair[0], "<-" | "->") &&
+                graph.nodes.get(&format!("entity.{}", pair[1])).is_some_and(|entity|
+                    entity.fields.values().any(|label| label == "secret" || label == "pii"))
+            }) {
+            diags.push(Diagnostic {
+                code: "AKS-AUTH-004", node: node.id.clone(),
+                rule: "sensitive API inputs require authentication".into(),
+                repair: "require auth { admin } or use an entity without sensitive fields",
+            });
+        }
+    }
     for node in graph.nodes.values().filter(|n| n.kind == "ui") {
         let Some(entity_name) = &node.lists else {
             continue;
@@ -491,6 +521,16 @@ mod tests {
         assert!(g.hash().starts_with("sha256:"));
         assert_eq!(g.hash(), parse(SHOP).unwrap().hash());
         assert!(check(&g).is_empty());
+    }
+
+    #[test]
+    fn explicit_write_access() {
+        let check_api = |api: &str| check(&parse(&format!("{SHOP}api save POST /p {api} cap {{ db.write }}\n")).unwrap());
+        assert_eq!(check_api("<- Product -> Product")[0].code, "AKS-AUTH-003");
+        assert_eq!(check_api("<- Product -> Product public")[0].code, "AKS-AUTH-004");
+        assert!(check_api("<- Product -> Product auth { admin }").is_empty());
+        assert!(check_api("<- Product -> Product auth { public }").is_empty());
+        assert_eq!(check_api("<- Product -> Product public auth { admin }")[0].code, "AKS-AUTH-003");
     }
 
     #[test]

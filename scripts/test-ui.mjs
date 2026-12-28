@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,12 @@ const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH 
 const dir = mkdtempSync(join(tmpdir(), 'aksir-ui-'));
 let browser, server;
 try {
-  execFileSync(process.env.PYTHON || 'python', ['-m', 'aksir', 'build', 'examples/shop-crud.aks', '--out', dir]);
+  const putOnly = process.argv.includes('--put-only');
+  const graph = join(dir, 'example.aks');
+  const source = readFileSync('examples/shop-crud.aks', 'utf8').replace(
+    'cost: money secret', 'cost: money secret, owner: str pii');
+  writeFileSync(graph, putOnly ? source.replace(/^api .* PATCH .*$/m, '') : source);
+  execFileSync(process.env.PYTHON || 'python', ['-m', 'aksir', 'build', graph, '--out', dir]);
   const token = 'smoke-test-only';
   // Let the OS choose an unused local port, without a bind/close/rebind race.
   server = spawn(process.execPath, ['--input-type=module', '-e', `
@@ -86,11 +92,23 @@ try {
   await button('Details').click();
   await page.getByRole('dialog').waitFor();
   await page.keyboard.press('Escape');
+  const db = new DatabaseSync(join(dir, 'test.db'));
+  try {
+    db.prepare('UPDATE product SET cost=?, owner=? WHERE id=?').run(8, 'private', created.id);
+  } finally { db.close(); }
+  const edited = page.waitForResponse(r => r.url().endsWith('/products/' + created.id)
+    && r.request().method() === (putOnly ? 'PUT' : 'PATCH'));
   await button('Edit').click();
   await name.fill('Tea');
   await save.click();
   await page.getByRole('cell', {name: 'Tea', exact: true}).waitFor();
+  assert.equal((await edited).status(), 200);
   assert.equal((await list())[0].name, 'Tea');
+  const verify = new DatabaseSync(join(dir, 'test.db'), {readOnly:true});
+  try {
+    const row = verify.prepare('SELECT name, cost, owner FROM product WHERE id=?').get(created.id);
+    assert.deepEqual({...row}, {name:'Tea', cost:8, owner:'private'});
+  } finally { verify.close(); }
   await button('Delete').click();
   await page.getByRole('dialog').getByRole('button', {name: /Delete/}).click();
   await page.getByText('No records yet').waitFor();

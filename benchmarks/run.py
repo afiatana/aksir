@@ -36,7 +36,7 @@ def _rss_kb(pid: int) -> int | None:
 
 
 def _measure(cwd: pathlib.Path, port: int, tmp: str) -> dict:
-    env = {**os.environ, "PORT": str(port),
+    env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
            "AKSIR_DB": str(pathlib.Path(tmp) / f"bench{port}.db")}
     proc = subprocess.Popen(["node", "server.ts"], cwd=cwd, env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -54,7 +54,7 @@ def _measure(cwd: pathlib.Path, port: int, tmp: str) -> dict:
         req = urllib.request.Request(
             f"http://localhost:{port}/products",
             data=json.dumps({"name": "Kopi", "price": 15000}).encode(),
-            headers={"content-type": "application/json"})
+            headers={"content-type": "application/json", "authorization": "Bearer local-test"})
         urllib.request.urlopen(req).read()
         # Fail before comparing timing if the two implementations drift.
         def get(query=""):

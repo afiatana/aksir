@@ -2,5 +2,5 @@ aksir 1
 app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
 entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
 api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
-api createProduct POST /products <- Product -> Product cap { db.write } budget { cpu: 15ms/req }
+api createProduct POST /products <- Product -> Product auth { admin } cap { db.write } budget { cpu: 15ms/req }
 ui productsPage /products list Product fields { name, price } form createProduct cap { api.read, api.write }

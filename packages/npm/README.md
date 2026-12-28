@@ -7,7 +7,10 @@ semantic graph, the compiler enforces capability, safety, and resource
 budgets, and codegen emits backend, frontend, and edge/robotics targets that
 run light on CPU, GPU, and low-memory devices.
 
-> Status: alpha (0.4.0), design phase. Nothing here is production-ready yet.
+> Status: alpha (0.4.1), design phase. Nothing here is production-ready yet.
+
+For 0.4.1, declare access on every write API. See the
+[upgrade notes](https://github.com/afiatana/aksir/blob/main/CHANGELOG.md).
 
 ## Install
 

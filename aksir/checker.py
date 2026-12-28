@@ -31,8 +31,33 @@ def _entity_ref(type_name: str | None) -> str | None:
     return type_name.strip("[]?")
 
 
+def write_access_errors(graph: Graph) -> list[dict]:
+    """Keep public reads compatible, require explicit access for mutations."""
+    errors = []
+    for api in graph.by_kind("api"):
+        p = api.props
+        method = p["method"]
+        public = p.get("public") is True
+        auth = p.get("auth")
+        if (public and "auth" in p) or (method in _WRITE_METHODS and not (auth or public)):
+            errors.append(_diag("AKS-AUTH-003", api,
+                                f"{method} needs exactly one access declaration",
+                                "declare auth { admin } or explicitly use public for non-sensitive writes"))
+        if method not in ("POST", "PUT", "PATCH") or auth:
+            continue
+        for ref in sorted({p.get("input") or "", p.get("output") or ""}):
+            entity = graph.nodes.get(f"entity.{_entity_ref(ref)}")
+            if entity and any(f["label"] in ("secret", "pii")
+                              for f in entity.props["fields"].values()):
+                errors.append(_diag("AKS-AUTH-004", api,
+                                    f"{method} can write secret or pii fields of {entity.name}",
+                                    "require auth { admin } or use an entity without sensitive fields"))
+                break
+    return errors
+
+
 def check(graph: Graph) -> list[dict]:
-    diags: list[dict] = []
+    diags = write_access_errors(graph)
     app = graph.by_kind("app")[0]
     app_budget = app.props.get("budget", {})
     app_caps = set(app.props.get("cap", []))

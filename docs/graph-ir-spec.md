@@ -75,7 +75,7 @@ aksir 1
 app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
 entity Product { id: uuid, name: str(1..120), price: money }
 api listProducts GET /products -> [Product] cap { db.read }
-api createProduct POST /products <- Product -> Product cap { db.write }
+api createProduct POST /products <- Product -> Product auth { admin } cap { db.write }
 ui productsPage /products list Product form createProduct cap { api.read, api.write }
 ```
 
@@ -223,7 +223,7 @@ here but implemented in Phase 3.
 
 ```aks
 port chargePayment POST https://payments.example.com/charge <- Receipt -> Receipt cap { net.egress } budget { cpu: 20ms/req }
-api checkout POST /checkout <- Receipt -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
+api checkout POST /checkout <- Receipt -> Receipt uses chargePayment auth { admin } cap { db.write, net.egress } budget { cpu: 15ms/req }
 ```
 
 Checker rules: a port requires `net.egress` on itself and on any api that
@@ -326,8 +326,13 @@ api listProducts GET /products -> [Product] auth { any } cap { db.read }
 Rules: `auth` is api-only (any other node kind is a parse error, and
 AKS-AUTH-001 in the checker for programmatic graphs). Roles match
 `[a-z][a-z0-9_-]*`, are unique, and `auth { any }` - any authenticated
-caller - must stand alone. No auth block means public; that is the
-documented default, and graphs without auth keep their existing hashes.
+caller - must stand alone. GET defaults to public. POST, PUT, PATCH and
+DELETE require exactly one access declaration. Use an auth block or the
+standalone keyword `public` after the optional uses clause and before cap.
+Missing write access or conflicting declarations produce AKS-AUTH-003.
+An API accepting secret or pii columns via POST, PUT or PATCH requires
+auth even if the generated UI omits those fields (AKS-AUTH-004).
+The role `auth { public }` still requires a bearer credential.
 Auth is orthogonal to capabilities: `cap` says what the node may do,
 `auth` says who may call it. No new capability is required.
 
@@ -418,9 +423,11 @@ TypeScript, Rust, and WASM targets:
   `{id}` routes (`/products/search` is not an id). When the entity
   `id` field is `uuid`, a malformed id is `422`, a missing row `404`.
 - PUT is a full update (same required-field validation as create;
-  omitted optional/secret fields become null). PATCH updates only
-  provided fields; unknown fields and empty patches are `422`.
-  Secret/pii fields are updatable but never returned. DELETE
+  omitted optional public fields become null). PATCH updates only
+  provided fields. Unknown fields and empty patches return `422`.
+  SQLite PUT and PATCH omit absent secret and pii fields from SET.
+  An explicit null clears a sensitive column. Neither label is returned.
+  WASM stores only the public projection in memory. DELETE
   answers `200 {"deleted": true}` (chosen over 204 so generated
   clients always parse JSON); deleting a missing row is `404`.
   Auth applies exactly as on POST.
@@ -443,7 +450,7 @@ TypeScript, Rust, and WASM targets:
 ## Custom-logic escape hatch (implemented 28 December 2026)
 
 ```aks
-api createProduct POST /products <- Product -> Product uses applyDiscount cap { db.write } budget { cpu: 15ms/req }
+api createProduct POST /products <- Product -> Product uses applyDiscount auth { admin } cap { db.write } budget { cpu: 15ms/req }
 fn applyDiscount ./handlers.ts#applyDiscount <- ProductPublic -> ProductPublic cap { db.write } budget { cpu: 20ms/req, latency: 100ms }
 ```
 

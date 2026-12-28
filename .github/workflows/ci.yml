@@ -52,6 +52,7 @@ jobs:
       - run: npm install --no-save --ignore-scripts playwright@1.65.1
       - run: npx --no-install playwright install --with-deps chromium
       - run: node scripts/test-ui.mjs
+      - run: node scripts/test-ui.mjs --put-only
   crate:
     runs-on: ubuntu-latest
     steps:

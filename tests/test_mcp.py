@@ -100,7 +100,7 @@ class McpTest(unittest.TestCase):
         data = self.structured(self.client.tool(
             "aksir_check", {"source": SHOP}))
         self.assertTrue(data["ok"])
-        self.assertTrue(data["graph_hash"].startswith("sha256:92f44fcb"))
+        self.assertTrue(data["graph_hash"].startswith("sha256:93f03b7408074999d3a730bce9161ac5f01f84c840047b9b9db7d92a6b97b468"))
         self.assertEqual(data["diagnostics"], [])
 
         bad = ("aksir 1\n"

@@ -68,6 +68,8 @@ def serialize(graph: Graph) -> str:
                 line += f" -> {p['output']}"
             if p.get("uses"):
                 line += f" uses {p['uses']}"
+            if p.get("public"):
+                line += " public"
             if p.get("auth"):
                 line += " auth { " + ", ".join(p["auth"]) + " }"
             if p.get("cap"):

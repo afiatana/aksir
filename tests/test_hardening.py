@@ -29,7 +29,7 @@ GRAPH = """aksir 1
 app shop budget { ram: 128mb, cpu: 50ms/req }
 entity Item { id: uuid, name: str(1..120), active: bool, price: money, note: str(0..50)?, cost: money secret }
 api listItems GET /items -> [Item] cap { db.read } budget { cpu: 10ms/req }
-api createItem POST /items <- Item -> Item cap { db.write } budget { cpu: 15ms/req }
+api createItem POST /items <- Item -> Item auth { admin } cap { db.write } budget { cpu: 15ms/req }
 ui itemsPage /items-ui list Item fields { name, active } form createItem cap { api.read, api.write }
 ui secondPage /second list Item fields { name } cap { api.read }
 """
@@ -47,7 +47,7 @@ def free_port():
 def request(port, method, path, raw=None):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}", data=raw, method=method,
-        headers={"content-type": "application/json"})
+        headers={"content-type": "application/json", "authorization": "Bearer local-test"})
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read().decode()
@@ -139,7 +139,7 @@ class TypeScriptHardeningTest(unittest.TestCase):
     def run_server(self, tmp, graph_text=GRAPH, db_name="test.db"):
         build(parse(graph_text), tmp)
         port = free_port()
-        env = {**os.environ, "PORT": str(port),
+        env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
                "AKSIR_DB": str(pathlib.Path(tmp) / db_name)}
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
@@ -270,7 +270,7 @@ class RustHardeningTest(unittest.TestCase):
             conn.commit()
             conn.close()
             port = free_port()
-            env = {**os.environ, "PORT": str(port), "AKSIR_DB": str(db)}
+            env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port), "AKSIR_DB": str(db)}
             proc = subprocess.Popen(
                 ["./app"], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -315,11 +315,12 @@ class WasmHardeningTest(unittest.TestCase):
                  "-C", "panic=abort", "-C", "strip=symbols",
                  "--crate-type", "cdylib", "main.rs", "-o", "app.wasm"],
                 cwd=tmp, capture_output=True, text=True)
-            if proc_build.returncode != 0:
+            if proc_build.returncode != 0 and "target may not be installed" in proc_build.stderr:
                 self.skipTest("wasm32 target not installed: "
                               + proc_build.stderr[-200:])
+            self.assertEqual(proc_build.returncode, 0, proc_build.stderr)
             port = free_port()
-            env = {**os.environ, "PORT": str(port)}
+            env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port)}
             proc = subprocess.Popen(
                 ["node", "host.mjs"], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

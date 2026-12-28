@@ -27,6 +27,20 @@ class Integration(unittest.TestCase):
             rc = main(list(args) + ["--json"])
         return rc, json.loads(output.getvalue())
 
+    def test_no_build_with_public_sensitive_input(self):
+        from aksir.codegen_rust import build_rust
+        source = SHOP.replace("auth { admin }", "public")
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = Path(tmp)/"bad.aks", Path(tmp)/"out"
+            path.write_text(source)
+            for target, emit in (("ts", build), ("rust", build_rust), ("wasm", build_wasm)):
+                code, data = self.cli("build",str(path),"--target",target,"--out",str(out))
+                self.assertEqual(code, 1)
+                self.assertIn("AKS-AUTH-004", [d["code"] for d in data["diagnostics"]])
+                with self.assertRaisesRegex(ValueError,"AKS-AUTH-004"):
+                    emit(parse(source), str(out))
+                self.assertFalse(out.exists())
+
     def test_whole_path(self):
         for ms in (14, 15, 16):
             g = parse(DISCOUNT.strip() + " budget { cpu: %dms/req }" % ms)
@@ -126,7 +140,7 @@ class Integration(unittest.TestCase):
             self.assertFalse(out.exists())
 
     def test_role_names_cannot_map_to_same_environment_variable(self):
-        graph = parse(SHOP.replace("cap { db.write }","auth { billing-team, billing_team } cap { db.write }"))
+        graph = parse(SHOP.replace("auth { admin }","auth { billing-team, billing_team }"))
         self.assertIn("AKS-AUTH-002",[d["code"] for d in check(graph)])
 
     def test_in_place_conflict_never_overwrites_another_patch(self):

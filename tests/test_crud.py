@@ -12,6 +12,8 @@ import os
 import pathlib
 import shutil
 import socket
+import sqlite3
+from contextlib import closing
 import subprocess
 import time
 import unittest
@@ -27,7 +29,7 @@ from aksir.parser import ParseError, parse
 from aksir.patch import serialize
 
 EXAMPLE = pathlib.Path(__file__).parent.parent / "examples" / "shop-crud.aks"
-GRAPH = EXAMPLE.read_text(encoding="utf-8")
+GRAPH = EXAMPLE.read_text(encoding="utf-8").replace("cost: money secret", "cost: money secret, owner: str pii, memo: str?")
 TOKENS = {"AKSIR_TOKEN_ADMIN": "admin-secret"}
 RUSTC = shutil.which("rustc") or str(
     pathlib.Path.home() / ".cargo" / "bin" / "rustc")
@@ -69,6 +71,33 @@ def wait_up(port, proc, path="/products"):
         except Exception:
             time.sleep(0.1)
     raise AssertionError("server did not come up")
+
+
+def verify_storage(test, port, tmp):
+    """Read SQLite itself because the HTTP projection hides sensitive columns."""
+    code, item = request(port, "POST", "/products",
+                         {"name":"A", "price":10, "active":True, "cost":7, "owner":"Ada", "memo":"old"})
+    test.assertEqual(code, 201, item)
+    pid = item["id"]
+    base = {"name":"B", "price":12, "active":False}
+    with closing(sqlite3.connect(pathlib.Path(tmp) / "test.db")) as db:
+        def update(method, fields, expected):
+            code, result = request(port, method, "/products/" + pid, fields)
+            test.assertEqual(code, 200, result)
+            test.assertNotIn("cost", result)
+            test.assertNotIn("owner", result)
+            row = db.execute('SELECT name,price,cost,owner,memo FROM product WHERE id=?', (pid,)).fetchone()
+            test.assertEqual(row, expected)
+        db.execute("CREATE TRIGGER no_private_update BEFORE UPDATE OF cost,owner ON product "
+                   "BEGIN SELECT RAISE(ABORT,'omitted column in SET'); END")
+        update("PATCH", {"price":11}, ("A",11,7,"Ada","old"))
+        update("PUT", base, ("B",12,7,"Ada",None))
+        db.execute("DROP TRIGGER no_private_update")
+        update("PUT", {**base,"cost":0}, ("B",12,0,"Ada",None))
+        update("PATCH", {"owner":"Kim"}, ("B",12,0,"Kim",None))
+        update("PUT", {**base,"owner":None}, ("B",12,0,None,None))
+        update("PATCH", {"cost":None}, ("B",12,None,None,None))
+    test.assertEqual(request(port, "DELETE", "/products/"+pid)[0], 200)
 
 
 def crud_flow(test, port):
@@ -230,6 +259,10 @@ class TypeScriptCrudTest(unittest.TestCase):
             for token in ("old", "admin-secret", None):
                 self.assertEqual(request(port,"GET","/products",token=token)[0],401)
 
+    def test_put_patch_database(self):
+        with server_dir(self) as tmp:
+            verify_storage(self, self.run_server(tmp), tmp)
+
     def test_crud_flow(self):
         with server_dir(self) as tmp:
             crud_flow(self, self.run_server(tmp))
@@ -261,6 +294,7 @@ class RustCrudTest(unittest.TestCase):
                                     stderr=subprocess.DEVNULL)
             self.addCleanup(stop_server, proc)
             wait_up(port, proc)
+            verify_storage(self, port, tmp)
             crud_flow(self, port)
             pagination_flow(self, port)
 
@@ -277,9 +311,10 @@ class WasmCrudTest(unittest.TestCase):
                  "-C", "strip=symbols", "--crate-type", "cdylib",
                  "main.rs", "-o", "app.wasm"],
                 cwd=tmp, capture_output=True, text=True)
-            if proc_build.returncode != 0:
+            if proc_build.returncode != 0 and "target may not be installed" in proc_build.stderr:
                 self.skipTest("wasm32 target not installed: "
                               + proc_build.stderr[:200])
+            self.assertEqual(proc_build.returncode, 0, proc_build.stderr)
             port = free_port()
             env = {**os.environ, "PORT": str(port), **TOKENS}
             proc = subprocess.Popen(["node", "host.mjs"], cwd=tmp,

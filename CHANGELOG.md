@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.4.1] - 2026-12-29
+
+### Security and upgrade notes
+
+- Generated SQLite PUT handlers preserve omitted secret and pii columns.
+  PATCH also updates only supplied columns. Explicit null still clears a
+  sensitive value. Back up data before upgrading. Previously cleared values
+  require recovery from a trusted backup.
+- POST, PUT and PATCH accepting secret or pii fields require authentication.
+  Missing authentication gives AKS-AUTH-004 even for explicit public writes.
+- **Breaking validation change** for existing graphs. POST, PUT, PATCH and
+  DELETE must declare access. Use `auth { admin }` and configure the role's
+  bearer token. An intentionally anonymous endpoint can use `public`, e.g.
+  `api submit POST /votes <- Vote -> Vote public cap { db.write }` for an
+  entity without sensitive fields. GET retains its previous default.
+  Review each endpoint individually. Missing or conflicting access declarations
+  give AKS-AUTH-003. Update patch base hashes after editing a graph.
+
+Run `aksir check` and regenerate and redeploy the application. Upgrading
+the CLI alone leaves previously generated servers unchanged.
+
 ## [0.4.0] - 2026-12-28
 
 Aksir remains in alpha. Review generated applications before deployment.

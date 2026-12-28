@@ -82,6 +82,28 @@ class ParserAuthTest(unittest.TestCase):
         with self.assertRaises(ParseError, msg=line):
             parse(src)
 
+    def test_write_access_declaration(self):
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            path = "/p" if method == "POST" else "/p/{id}"
+            inp = "" if method == "DELETE" else " <- P"
+            line = f"api save {method} {path}{inp} -> P"
+            def graph(access="", field=""):
+                return parse("aksir 1\napp sample\nentity P { id: uuid, name: str" + field +
+                             " }\n" + line + access + " cap { db.write }\n")
+            with self.subTest(method=method):
+                self.assertIn("AKS-AUTH-003", [d["code"] for d in check(graph())])
+                public = graph(" public")
+                self.assertEqual(check(public), [])
+                self.assertEqual(parse(serialize(public)).hash, public.hash)
+                self.assertNotEqual(public.hash, graph().hash)
+                self.assertIn("AKS-AUTH-003", [d["code"] for d in check(graph(" public auth { admin }"))])
+                for label in ("secret", "pii"):
+                    field = ", privateData: str " + label
+                    self.assertEqual(check(graph(" auth { admin }", field)), [])
+                    if method != "DELETE":
+                        for access in ("", " public"):
+                            self.assertIn("AKS-AUTH-004", [d["code"] for d in check(graph(access, field))])
+
     def test_auth_accepted_and_round_trips(self):
         graph = parse(GRAPH)
         self.assertEqual(check(graph), [])
@@ -140,8 +162,17 @@ class InteropAuthTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node required")
 class TypeScriptAuthTest(unittest.TestCase):
-    def run_server(self, tmp, tokens):
-        build(parse(GRAPH), tmp)
+    def test_explicit_public_write(self):
+        source = GRAPH.replace(", cost: money secret", "").replace("auth { admin, editor }", "public")
+        with server_dir(self) as tmp:
+            port, _ = self.run_server(tmp, TOKENS, source)
+            body = json.dumps({"name":"New", "price":2}).encode()
+            self.assertEqual(request(port, "POST", "/items", body)[0], 201)
+            extra = json.dumps({"name":"New", "price":2, "cost":9}).encode()
+            self.assertEqual(request(port, "POST", "/items", extra)[0], 422)
+
+    def run_server(self, tmp, tokens, source=GRAPH):
+        build(parse(source), tmp)
         port = free_port()
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("AKSIR_TOKEN_")}
@@ -257,9 +288,10 @@ class WasmAuthTest(unittest.TestCase):
                  "-C", "panic=abort", "-C", "strip=symbols",
                  "--crate-type", "cdylib", "main.rs", "-o", "app.wasm"],
                 cwd=tmp, capture_output=True, text=True)
-            if proc_build.returncode != 0:
+            if proc_build.returncode != 0 and "target may not be installed" in proc_build.stderr:
                 self.skipTest("wasm32 target not installed: "
                               + proc_build.stderr[-200:])
+            self.assertEqual(proc_build.returncode, 0, proc_build.stderr)
             port = free_port()
             env = {k: v for k, v in os.environ.items()
                    if not k.startswith("AKSIR_TOKEN_")}

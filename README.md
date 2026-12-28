@@ -13,7 +13,7 @@ that run light on CPU and low-memory devices.
 > generate — strict parsing, checked budgets/capabilities, and generated
 > servers that validate input and do not crash on hostile bodies.
 
-## Try Aksir 0.4.0
+## Try Aksir 0.4.1
 
 Run these examples from the [repository](https://github.com/afiatana/aksir)
 root with Python 3.10+ and Node 24+. See the [upgrade notes](https://github.com/afiatana/aksir/blob/main/CHANGELOG.md)
@@ -46,7 +46,7 @@ For an example with no public data routes see [private mode](https://github.com/
   hash before replacement. Choose a new output path when making a copy.
   Provenance is appended separately after the graph has been saved.
 
-## Install (v0.4.0 alpha)
+## Install (v0.4.1 alpha)
 
 ```sh
 pip install aksir     # PyPI: full CLI
@@ -66,8 +66,11 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
   data flow to UI and egress ports, and composed CPU and token budgets are checked
   at build time with machine-readable diagnostics. Budgets are **not**
   enforced at runtime yet — there is no scheduler quota or deadline.
-- **Auth.** An api may declare `auth { admin, editor }` (or `auth { any }`);
-  no auth block means public. Generated servers check
+- **Auth.** GET defaults to public. Every write must explicitly declare
+  `auth { admin, editor }`, `auth { any }` or the standalone keyword `public`.
+  POST, PUT and PATCH accepting secret or pii fields require authentication.
+  SQLite PUT and PATCH preserve sensitive fields omitted by the caller.
+  Generated servers check
   `Authorization: Bearer <token>` against env `AKSIR_TOKEN_<ROLE>` with
   constant-time comparison: 401 missing/invalid, 403 wrong role, and 503
   fail-closed when a declared role's token env is not configured — never
@@ -151,7 +154,7 @@ aksir 1
 app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
 entity Product { id: uuid, name: str(1..120), price: money }
 api listProducts GET /products -> [Product] cap { db.read }
-api createProduct POST /products <- Product -> Product cap { db.write }
+api createProduct POST /products <- Product -> Product auth { admin } cap { db.write }
 ui productsPage /shop list Product fields { name, price } form createProduct cap { api.read, api.write }
 ```
 

@@ -20,7 +20,7 @@ Never send id in create/update bodies. q searches public str fields.
 ```text
 app <name> [budget { ... }] [cap { ... }]
 entity <Name> { <field>: <type> [label], ... }
-api <name> GET|POST|PUT|PATCH|DELETE <path> [<- <Type>] [-> <Type>] [uses <portOrFnName>] [auth { <role>, ... }] [cap { ... }] [budget { ... }]
+api <name> GET|POST|PUT|PATCH|DELETE <path> [<- <Type>] [-> <Type>] [uses <portOrFnName>] [auth { roles }|public] [cap { ... }] [budget { ... }]
 ui <name> <path> list <Entity> [via <getApi>] [fields { a, b }] [form <apiName>] [cap { ... }] [budget { ... }]
 port <name> GET|POST|PUT|PATCH|DELETE <https://url> [<- <Type>] [-> <Type>] [cap { ... }] [budget { ... }]
 fn <name> ./<module>.ts#<export> [<- <Type>] [-> <Type>] [cap { ... }] [budget { ... }]
@@ -48,13 +48,14 @@ ui api.read (+api.write with form); port + using api net.egress;
 fn caps subset of api caps; sensor device.read; actuator
 device.actuate. App cap = grant ceiling.
 
-## Auth (api only; none = public)
+## Auth
+GET defaults public. Writes require auth or explicit public. Secret/pii inputs require auth.
 
 `auth { admin, editor }` or `auth { any }` (alone); roles
 [a-z][a-z0-9_-]*. Bearer token from env `AKSIR_TOKEN_<ROLE>`:
 missing/invalid 401, wrong role 403, env unset 503 fail-closed.
 
-## Budgets (units mandatory, normalized: 2s/req = 2000ms/req)
+## Budgets (units mandatory)
 
 Keys: ram/vram (kb|mb|gb), cpu (us/req|ms/req|s/req), latency (ms|s,
 p95 ok), token ($X/req), energy (mwh|wh). Unknown key/unit/bare
@@ -67,13 +68,13 @@ aksir 1
 app shop budget { ram: 128mb, cpu: 50ms/req, token: $0.01/req }
 entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
 api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
-api createProduct POST /products <- Product -> Product cap { db.write } budget { cpu: 15ms/req }
+api createProduct POST /products <- Product -> Product auth { admin } cap { db.write } budget { cpu: 15ms/req }
 api getProduct GET /products/{id} -> Product cap { db.read }
-api deleteProduct DELETE /products/{id} -> Product cap { db.write }
+api deleteProduct DELETE /products/{id} -> Product auth { admin } cap { db.write }
 ui productsPage /products list Product fields { name, price } form createProduct cap { api.read, api.write }
 ```
 
-`cost` accepted on POST/PUT/PATCH, stored, never returned. Lists:
+PUT preserves omitted secret/pii. Lists:
 `?limit=&offset=&q=` (50/0 default, limit clamp 500, invalid 422) ->
 `{data,total,limit,offset}`. PUT full, PATCH provided only
 (unknown/empty 422), DELETE -> `{deleted:true}`; missing id 404,
@@ -88,7 +89,7 @@ app shop budget { ram: 128mb, cpu: 50ms/req } cap { db.read, db.write, net.egres
 entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
 entity Receipt { id: uuid, total: money, status: str(1..32) }
 api listProducts GET /products -> [Product] cap { db.read } budget { cpu: 10ms/req }
-api checkout POST /checkout <- Receipt -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
+api checkout POST /checkout <- Receipt -> Receipt uses chargePayment auth { admin } cap { db.write, net.egress } budget { cpu: 15ms/req }
 port chargePayment POST https://payments.example.com/charge <- Receipt -> Receipt cap { net.egress } budget { cpu: 20ms/req }
 ui productsPage /products list Product fields { name, price } cap { api.read }
 ```
@@ -105,7 +106,7 @@ aksir 1
 app shop budget { cpu: 50ms/req } cap { db.write }
 entity Product { id: uuid, name: str(1..120), price: money, cost: money secret }
 entity ProductPublic { id: uuid, name: str(1..120), price: money }
-api createProduct POST /products <- Product -> Product uses applyDiscount cap { db.write } budget { cpu: 15ms/req }
+api createProduct POST /products <- Product -> Product uses applyDiscount auth { admin } cap { db.write } budget { cpu: 15ms/req }
 fn applyDiscount ./handlers.ts#applyDiscount <- ProductPublic -> ProductPublic cap { db.write } budget { cpu: 20ms/req, latency: 100ms }
 ```
 
@@ -159,7 +160,7 @@ aksir guard dist --verify trusted.json --json
 aksir quantum examples/bell.json --json
 aksir mcp  # stdio MCP: llms/check/budget/patch/explain/build
 ```
-Build/simulate refuse on diagnostics. MCP mirrors CLI.
+Build fails on errors.
 
 ## Avoid
 

@@ -211,7 +211,7 @@ def patch_impact(old: Graph, new: Graph) -> dict:
             "review_access": sorted(k for k in changed if any(
                 (old.nodes[k].props.get(field) if k in before else None) !=
                 (new.nodes[k].props.get(field) if k in after else None)
-                for field in ("auth", "cap")))}
+                for field in ("auth", "public", "cap")))}
 
 
 def save_patch(source, output, old: Graph, new: Graph, patch: dict):

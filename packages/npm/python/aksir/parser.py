@@ -584,7 +584,7 @@ def parse(source: str) -> Graph:
                     rf"api\s+({IDENT})\s+({IDENT})\s+(\S+)"
                     rf"(?:\s*<-\s*(\[?{IDENT}\]?\??))?"
                     rf"(?:\s*->\s*(\[?{IDENT}\]?\??))?"
-                    rf"(?:\s+uses\s+({IDENT}))?", head)
+                    rf"(?:\s+uses\s+({IDENT}))?(?:\s+(public))?", head)
                 if not m:
                     raise ParseError(lineno, f"malformed api: {line}")
                 _check_name(m.group(1), "api", lineno)
@@ -601,9 +601,9 @@ def parse(source: str) -> Graph:
                     "method": method, "path": path,
                     "input": m.group(4), "output": m.group(5),
                     "uses": m.group(6), "cap": caps, "budget": budget}
+                if m.group(7):
+                    props["public"] = True
                 if "auth" in blocks:
-                    # Only present when declared: no auth block means
-                    # public, and existing graph hashes do not change.
                     props["auth"] = _parse_auth(blocks["auth"], lineno)
                 graph.add(Node(f"api.{m.group(1)}", "api", m.group(1),
                                props), lineno)
