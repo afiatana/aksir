@@ -27,7 +27,7 @@
     "graph-ir"
   ],
   "license": "Apache-2.0",
-  "name": "aksir",
+  "name": "@layardigital/aksir",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/afiatana/aksir.git"
@@ -35,5 +35,8 @@
   "version": "0.3.0",
   "scripts": {
     "prepack": "node ../../scripts/sync-npm.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

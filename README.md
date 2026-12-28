@@ -18,9 +18,11 @@ that run light on CPU and low-memory devices.
 ```sh
 pip install aksir     # PyPI: full CLI
 cargo install aksir   # crates.io: Rust parser/checker subset
+npm install -g @layardigital/aksir  # npm: full CLI (needs Python >= 3.10)
 ```
 
-npm package is prepared but not yet published (registry account pending).
+The unscoped npm name `aksir` is blocked by npm's name-similarity rule
+(too similar to aegir/kasir), so the npm package is scoped.
 
 ## What exists today
 

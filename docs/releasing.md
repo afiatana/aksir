@@ -55,8 +55,8 @@ npm publish --access public # needs npm login + 2FA; granular token with
 The package has zero npm dependencies; it bundles the Python sources and
 requires Node >= 18 plus Python >= 3.10 on the user's PATH.
 
-Verify: https://www.npmjs.com/package/aksir and
-`npm install -g aksir && aksir check examples/shop.aks --json` → `"ok": true`.
+Verify: https://www.npmjs.com/package/@layardigital/aksir and
+`npm install -g @layardigital/aksir && aksir check examples/shop.aks --json` → `"ok": true`.
 
 ## 3. crates.io
 
