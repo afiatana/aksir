@@ -223,7 +223,7 @@ here but implemented in Phase 3.
 
 ```aks
 port chargePayment POST https://payments.example.com/charge <- Receipt -> Receipt cap { net.egress } budget { cpu: 20ms/req }
-api checkout POST /checkout <- Product -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
+api checkout POST /checkout <- Receipt -> Receipt uses chargePayment cap { db.write, net.egress } budget { cpu: 15ms/req }
 ```
 
 Checker rules: a port requires `net.egress` on itself and on any api that
@@ -256,10 +256,10 @@ Per-target limits, honestly: TypeScript uses `fetch` (http and https).
 The zero-crate Rust target speaks plain HTTP/1.1 over `TcpStream`
 (chunked responses decoded); an `https://` port there returns the
 clean 502 above - TLS would need a crate this target deliberately
-does not take. The WASM target does not invoke ports yet: it needs a
-host import for egress, which is not implemented; checker and build
-behavior are unchanged, and a WASM build of a port-using graph serves
-the api without the port call - do not rely on it for payments.
+does not take. A WASM build that needs a port stops before writing files, with
+AKS-TARGET-001 naming the API. Use TS for HTTPS. Native Rust can use
+a local HTTP adapter via the port URL environment variable. An
+unsupported HTTPS call on native Rust returns 502 before insertion.
 
 ## Edge / robotics profile (Phase 4, implemented 27 December 2026)
 
@@ -311,7 +311,7 @@ created and missing columns added nullable, so adding a field does not
 crash a server reading an older database. Rename/destructive
 migrations are not implemented. Every ui node generates a page, served
 at its declared path unless an api route owns that path (then
-`/<uiName>.html`); the first page is also `/` and `index.html`.
+`/<uiName>.html`); the page routed to /, otherwise the first by node name, is also the index.
 Generated UI renders data with `textContent`, never `innerHTML`.
 
 ## Authentication and authorization (implemented 28 December 2026)
@@ -349,20 +349,18 @@ Per target: TypeScript and native Rust enforce in the generated
 server. The WASM module receives no headers, so the generated
 `host.mjs` enforces the same check before calling the module; anyone
 embedding the module directly must enforce it themselves. Generated
-UI pages whose list/form api requires auth prompt for a token, keep it
-in `sessionStorage`, send the `Authorization` header, and drop it on
-401/403 (data still renders via `textContent`). OpenAPI output gains a
+UI pages use a masked input held on the current page. Protected
+requests read its value, public requests omit the token, and clearing
+the input or leaving the page discards it. OpenAPI output gains a
 `bearerAuth` security scheme plus per-operation `security`,
 `x-aksir-auth` roles, and 401/403/503 responses; MCP tools carry
 `x-aksir-auth`; `client.ts` functions accept `{ token }` (falling back
 to `AKSIR_TOKEN` env) and never send it to external ports. Example:
 `examples/shop-auth.aks`.
 
-Honest limits: bearer role tokens only - no users, passwords,
-sessions, OAuth/OIDC, token expiry/rotation, or per-user identity, and
-one shared token per role means no audit trail of who called. Those
-stay roadmap; terminate TLS in front of the generated server, since a
-bearer token over plain HTTP is a credential on the wire.
+Shared role tokens have no per-user attribution. For the optional
+TypeScript roster and per-user databases, see [private mode](private-mode.md).
+Terminate TLS before sending bearer credentials over a network.
 
 ## MCP server (implemented 28 December 2026)
 
@@ -439,9 +437,7 @@ TypeScript, Rust, and WASM targets:
   parameters and the envelope schema; MCP tool schemas carry
   `id`/`limit`/`offset`; `client.ts` gets `id` arguments,
   `Page<T>` list returns, and limit/offset options.
-- Not in scope yet: relations/foreign keys, primary-key or NOT NULL
-  constraints beyond field types, other path parameters, filtering,
-  sorting. WASM storage stays in-memory; secret fields are validated
+- Not in scope yet: relations/foreign keys, other path parameters, custom sorting and complex filters. WASM storage stays in-memory; secret fields are validated
   on update there but, as before, never stored in the module.
 
 ## Custom-logic escape hatch (implemented 28 December 2026)
@@ -470,9 +466,9 @@ AKS-REF-001). Semantics:
   is LLM-written).
 - **Boundary:** custom code is untrusted, like a port. It receives
   only the public projection of the subject (secret/pii fields never
-  cross), plus `ctx { method, path, params, auth: { roles } }` —
+  cross), plus `ctx { method, path, params, auth: { roles, caller } }` —
   roles are the api's declared allowed roles, not caller identity
-  (auth is one shared token per role); the bearer token itself is
+  (caller is null in shared mode and contains id and role in private mode); the bearer token itself is
   never passed. Declared fn input/output entities may not carry
   secret/pii fields (AKS-FLOW-003): declare a projection entity.
 - **Type rule:** the subject is the entity the handler operates on
@@ -505,3 +501,31 @@ AKS-REF-001). Semantics:
   metadata and a 502 response; MCP tool definitions carry the same
   metadata (fn nodes appear as tools too); `aksir explain` shows fn
   edges; delta-patch serialization round-trips fn nodes.
+
+
+## Full-stack development revision
+
+These implementation rules supersede earlier draft examples.
+
+- POST and PUT take the same entity as their output. CRUD storage needs
+  an id of type uuid visible in the public projection. The public write
+  schema omits id, secret and pii. PATCH requires at least one writable
+  field. MCP tools with a path id and a body take separate id and body keys.
+- A list uses the only matching GET, or the unique one sharing the UI or
+  create path. Use "list Product via listProducts" to select it explicitly.
+  A form references a matching POST. Only forms with api.write can expose
+  sibling edit/delete operations. List fields are independent of form inputs.
+- List query q is an ASCII case-insensitive literal substring, up to 100
+  characters, against public string columns. Filters precede counting and
+  pagination. SQLite uses rowid order, in-memory WASM uses insertion order.
+- SQLite startup runs the schema changes in one transaction. New id columns
+  on newly created tables are non-null primary keys. Existing tables need
+  nonempty unique IDs before an index can be added. Backup and backfill
+  old records before introducing newly required fields.
+- CPU and token checks sum known values on UI to API to fn/port paths.
+  Unknown CPU contributions appear as null in budget JSON. Runtime scheduling,
+  peak memory analysis and full latency composition remain outside this check.
+- Simulation runs every loop independently. Sensor, loop and actuator CPU
+  count toward the tick period. An injected missing sample or an out-of-range
+  reading latches a zero command through the last step. The model assumes
+  instantaneous response and independent loops with no actuator arbitration.

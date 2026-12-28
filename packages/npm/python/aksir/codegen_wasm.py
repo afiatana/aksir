@@ -12,10 +12,9 @@ Honest scope: in-memory store (persistence is a host concern, Phase 3
 port), single instance, no sockets inside the module - which is exactly
 what makes it portable to browsers, edge runtimes, and robotics hosts.
 Fn (custom-logic) nodes are rejected at build time on this
-target: custom logic is TypeScript-only. Port invocation is NOT
-implemented here: an api that `uses` a port is
-served without calling it, because egress needs a host import that does
-not exist yet. Checker/build behavior is unchanged; see spec Phase 3.
+target: custom logic is TypeScript-only. A graph requiring port invocation is rejected before writing
+output because the host does not provide an egress import.
+
 Auth IS enforced, by the generated host.mjs, before the module is
 called: the module itself receives no headers, so anyone embedding the
 module directly must enforce the same env-token check themselves.
@@ -33,7 +32,8 @@ import pathlib
 
 from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _auth_runtime_js,
                       _entity_model, _index_html, auth_roles, js_str,
-                      reject_fn_for_target, rust_str, ui_pages)
+                      reject_fn_for_target, rust_str, ui_pages,
+                      search_columns, response_headers, _pages_js)
 from .codegen_rust import _field_check, _pub_part
 from .interop import emit_interop
 from .parser import Graph
@@ -175,6 +175,9 @@ def _handlers(graph: Graph, model: dict) -> str:
                     f'&& path == {rust_str(path)}')
             extract = ""
         if method == "GET" and not single:
+            matches = " || ".join(
+                f'get_str(r, {rust_str(f)}).is_some_and(|s| s.to_ascii_lowercase().contains(&q))'
+                for f in search_columns(ent)) or "false"
             arms.append(f"""
     {cond} {{
         let (limit, offset) = match pagination(query) {{
@@ -182,9 +185,13 @@ def _handlers(graph: Graph, model: dict) -> str:
             None => {{ {_err422("invalid limit/offset")} }}
         }};
         let rows = {store}.lock().unwrap_or_else(|e| e.into_inner());
-        let total = rows.len();
-        let page: Vec<&String> = rows.iter().skip(offset).take(limit)
-            .collect();
+        let Some(q) = search_query(query) else {{ {_err422("invalid q")} }};
+        let mut total = 0usize;
+        let mut page = Vec::new();
+        for r in rows.iter().filter(|r| q.is_empty() || {matches}) {{
+            if total >= offset && page.len() < limit {{ page.push(r); }}
+            total += 1;
+        }}
         let data = page.iter().map(|r| r.as_str())
             .collect::<Vec<_>>().join(",");
         return reply(200, &format!(
@@ -319,9 +326,7 @@ def _handlers(graph: Graph, model: dict) -> str:
 
 def _host(graph: Graph, model: dict) -> str:
     pages = ui_pages(graph, model)
-    pages_obj = "{" + ",".join(
-        f'{js_str(route)}:{js_str(html_text)}'
-        for route, _name, html_text in pages) + "}"
+    pages_obj = _pages_js(pages)
     first_route = pages[0][0] if pages else "/"
     auth_routes = {f"{a.props['method']} {a.props['path']}": auth_roles(a)
                    for a in graph.by_kind("api") if auth_roles(a)}
@@ -349,7 +354,9 @@ def _host(graph: Graph, model: dict) -> str:
 import {{ createServer }} from "node:http";
 import {{ readFileSync }} from "node:fs";
 import {{ createHash, timingSafeEqual }} from "node:crypto";
+if (process.env.AKSIR_USERS_FILE !== undefined) throw Error("Private mode requires target ts");
 const wasm = readFileSync(new URL("./app.wasm", import.meta.url));
+const HEADERS = {json.dumps(response_headers(pages))};
 const PAGES = {pages_obj};
 const FIRST_PAGE = {js_str(first_route)};
 const AUTH_ROUTES = {json.dumps(auth_routes)};
@@ -370,7 +377,7 @@ function handle(method, path, body) {{
 createServer((req, res) => {{
   const send = (code, body, type = "application/json") => {{
     if (res.headersSent) return;
-    res.writeHead(code, {{ "content-type": type,
+    res.writeHead(code, {{ ...HEADERS, "content-type": type,
       "x-aksir-graph": {js_str(graph.hash)} }});
     res.end(body);
   }};
@@ -386,15 +393,17 @@ createServer((req, res) => {{
       return send(200, PAGES[url.pathname], "text/html");{auth_check}
     let size = 0; const chunks = [];
     req.on("data", (c) => {{
+      if (res.headersSent) return;
       size += c.length;
       if (size > {BODY_LIMIT}) {{
         send(413, JSON.stringify({{ error: "request body too large" }}));
-        req.destroy();
+        chunks.length = 0;
         return;
       }}
       chunks.push(c);
     }});
     req.on("end", () => {{
+      if (res.headersSent) return;
       try {{
         const r = handle(req.method, url.pathname + url.search,
                          Buffer.concat(chunks).toString("utf8"));
@@ -415,6 +424,10 @@ createServer((req, res) => {{
 
 def build_wasm(graph: Graph, out_dir: str) -> list[str]:
     reject_fn_for_target(graph, "wasm")
+    for api in graph.by_kind("api"):
+        if api.props.get("uses"):
+            from .operations import UnsupportedOperation
+            raise UnsupportedOperation(api, "wasm", api.props["uses"])
     model = _entity_model(graph)
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

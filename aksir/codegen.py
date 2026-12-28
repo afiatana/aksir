@@ -14,13 +14,15 @@ the generated UI builds DOM with textContent - never innerHTML.
 
 from __future__ import annotations
 
-import html
+import base64
+import hashlib
 import json
 import pathlib
 import re
 
 from .interop import emit_interop
 from .parser import Graph
+from .operations import required_fields
 
 _SQL_TYPES = {"uuid": "TEXT", "str": "TEXT", "money": "REAL",
               "int": "INTEGER", "float": "REAL", "bool": "INTEGER",
@@ -95,7 +97,7 @@ def _entity_model(graph: Graph) -> dict:
                 "optional": f["type"].endswith("?"),
                 "sql": _SQL_TYPES.get(_base_type(f["type"]), "TEXT"),
             }
-        model[ent.name] = {"table": ent.name.lower(), "fields": fields,
+        model[ent.name] = {"required": required_fields(ent), "table": ent.name.lower(), "fields": fields,
                            "public_fields": [k for k, v in fields.items()
                                              if v["label"] not in ("secret", "pii")]}
     return model
@@ -167,7 +169,7 @@ def _auth_guard_js(api) -> str:
     roles = auth_roles(api)
     if not roles:
         return ""
-    return (f'{{const _auth=authCheck(req,{json.dumps(roles)});'
+    return (f'{{const _auth=authenticate(req,{json.dumps(roles)});'
             f'if(_auth)return send(_auth,{{error:_auth===503?'
             f'"auth not configured":_auth===403?"forbidden":'
             f'"unauthorized"}});}}')
@@ -239,16 +241,16 @@ def _validate_js(ent: dict, partial: bool = False) -> list[str]:
         if fname == "id":
             continue
         access = f'b[{js_str(fname)}]'
-        required = (not partial and not spec["optional"]
-                    and spec["label"] not in ("secret", "pii"))
+        required = not partial and fname in ent["required"]
         check = _type_check_js(fname, spec)
         if required:
             lines.append(
                 f'{{const v={access};if(!({check}))return send(422,'
                 "{error:" + js_str(fname + " has the wrong type or is missing") + "});}")
         else:
+            nullable = "" if fname in ent["required"] else "v!==null&&"
             lines.append(
-                f'{{const v={access};if(v!==undefined&&v!==null&&!({check}))'
+                f'{{const v={access};if(v!==undefined&&{nullable}!({check}))'
                 "return send(422,{error:" + js_str(fname + " has the wrong type") + "});}")
     return lines
 
@@ -326,7 +328,7 @@ _PAGINATION_JS = (
     'if(k!=="limit"&&k!=="offset")continue;'
     'if(!/^\\d+$/.test(v))return send(422,{error:"invalid "+k});'
     'if(k==="limit")limit=Number(v);else offset=Number(v);}'
-    'if(limit<1)return send(422,{error:"invalid limit"});'
+    'if(!Number.isSafeInteger(offset)||limit<1)return send(422,{error:"invalid limit"});'
     'if(limit>500)limit=500;')
 
 
@@ -337,9 +339,10 @@ def _migration_js(model: dict) -> str:
     Adding a field to an entity must not crash a server reading an
     older database; new columns arrive nullable, old rows read null.
     """
-    stmts = []
+    stmts = ['db.exec("BEGIN IMMEDIATE");try{']
     for ent in model.values():
-        cols = ",".join(f'{sql_ident(f)} {spec["sql"]}'
+        cols = ",".join(f'{sql_ident(f)} {spec["sql"]}' +
+                        (" PRIMARY KEY NOT NULL" if f == "id" else "")
                         for f, spec in ent["fields"].items())
         create = (f'CREATE TABLE IF NOT EXISTS {sql_ident(ent["table"])}'
                   f'({cols})')
@@ -354,6 +357,16 @@ def _migration_js(model: dict) -> str:
             f'db.exec({js_str(create)});'
             f'{{const have=new Set(db.prepare({js_str(pragma)}).all()'
             f'.map(r=>r.name));{"".join(adds)}}}')
+        if "id" in ent["fields"]:
+            table = sql_ident(ent["table"])
+            bad = f"SELECT 1 FROM {table} WHERE id IS NULL OR trim(id)='' LIMIT 1"
+            idx = sql_ident("aksir_id_" + ent["table"])
+            index = f"CREATE UNIQUE INDEX IF NOT EXISTS {idx} ON {table}(id)"
+            stmts.append(
+                f'if(db.prepare({js_str(bad)}).get())throw Error("empty id during migration");'
+                f'if(!db.prepare({js_str(pragma)}).all().some(c=>c.name==="id"&&c.pk))'
+                f'db.exec({js_str(index)});')
+    stmts.append('db.exec("COMMIT");}catch(err){db.exec("ROLLBACK");throw err;}')
     return "".join(stmts)
 
 
@@ -430,14 +443,14 @@ def _fn_call_js(graph: Graph, model: dict, api, fn, subject_expr: str,
     params = "{id}" if "{id}" in api.props["path"] else "{}"
     ctx = (f'{{method:{js_str(api.props["method"])},'
            f'path:{js_str(api.props["path"])},params:{params},'
-           f'auth:{{roles:{json.dumps(auth_roles(api))}}}}}')
+           f'auth:{{roles:{json.dumps(auth_roles(api))},caller:actor}}}}')
     call = (
-        f'let fnRes;try{{fnRes=await Promise.race(['
+        f'let fnRes,fnTimer;try{{fnRes=await Promise.race(['
         f'(async()=>__aksir_fn_{fn.name}({subject},{ctx}))(),'
-        f'new Promise((_,rej)=>setTimeout('
+        f'new Promise((_,rej)=>fnTimer=setTimeout('
         f'()=>rej(new Error("fn timeout")),{port_timeout_ms(fn)}))]);}}'
         f'catch(e){{return send(502,{{error:'
-        + js_str(f"fn {fn.name} failed") + "});}")
+        + js_str(f"fn {fn.name} failed") + "});}finally{clearTimeout(fnTimer);}")
     out_ref = (fn.props.get("output") or "").strip("[]?")
     if not out_ref:
         return call
@@ -468,6 +481,31 @@ def _bind_from_js(var: str, fname: str, spec: dict) -> str:
     return f'{access}??null'
 
 
+def search_columns(ent: dict) -> list[str]:
+    return [f for f in ent["public_fields"] if ent["fields"][f]["type"] == "str"]
+
+
+def search_clause(ent: dict, placeholder: str) -> str:
+    # instr treats percent and underscore literally. SQLite lower() folds ASCII.
+    terms = [f"instr(lower({sql_ident(f)}), lower({placeholder}))>0" for f in search_columns(ent)]
+    return " WHERE " + " OR ".join(terms or ["0"])
+
+
+def response_headers(pages) -> dict:
+    def sources(tag):
+        tags = [t for _, _, page in pages
+                for t in re.findall(f"<{tag}>(.*?)</{tag}>", page, re.S)]
+        digests = {base64.b64encode(hashlib.sha256(t.encode()).digest()).decode() for t in tags}
+        return " ".join(f"'sha256-{value}'" for value in sorted(digests)) or "'none'"
+
+    policy = ("default-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+              "form-action 'none'; connect-src 'self'; img-src 'self' data:; "
+              f"script-src {sources('script')}; style-src {sources('style')}")
+    return {"content-security-policy": policy, "x-content-type-options": "nosniff",
+            "referrer-policy": "no-referrer", "cache-control": "no-store",
+            "permissions-policy": "camera=(), microphone=(), geolocation=()"}
+
+
 def _handlers_js(graph: Graph, model: dict) -> list[str]:
     handlers = []
     # Literal routes before {id} routes so /products/search is not
@@ -491,9 +529,13 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
         if method == "GET" and not single:
             count = f'SELECT COUNT(*) AS n FROM {sql_ident(ent["table"])}'
             page = (f'{_PAGINATION_JS}'
-                    f'const total=db.prepare({js_str(count)}).get().n;'
-                    f'const rows=db.prepare({js_str(select + " LIMIT ? OFFSET ?")})'
-                    f'.all(limit,offset);' + _row_fix_js(ent))
+                    'const q=url.searchParams.get("q")??"";'
+                    'if([...q].length>100||q.includes("\\u0000"))return send(422,{error:"invalid q"});'
+                    f'const filter=q?{js_str(search_clause(ent, "?"))}:"";'
+                    f'const args=q?Array({len(search_columns(ent))}).fill(q):[];'
+                    f'const total=cached(db,{js_str(count)}+filter).get(...args).n;'
+                    f'const rows=cached(db,{js_str(select)}+filter+" ORDER BY rowid LIMIT ? OFFSET ?")'
+                    f'.all(...args,limit,offset);' + _row_fix_js(ent))
             if fnn is not None:
                 data = "fnRes" if fnn.props.get("output") else "rows"
                 handlers.append(
@@ -667,27 +709,102 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
 
 
 def ui_pages(graph: Graph, model: dict) -> list[tuple[str, str, str]]:
-    """(route, ui name, html) for every ui node, in declaration order.
+    """Keep the landing page stable when graph declarations are reordered."""
+    from .operations import ui_route
+    from .ui import page_html
+    pages = [(ui_route(graph, ui), ui.name, page_html(graph, model, ui))
+             for ui in graph.by_kind("ui")]
+    return sorted(pages, key=lambda page: (page[0] != "/", page[1]))
 
-    A page is served at its declared path unless an api route owns that
-    path (the shop example: ui /products vs api GET /products), in
-    which case it is served at /<uiName>.html. The first page is also
-    served at / and emitted as index.html.
-    """
-    api_paths = {a.props["path"] for a in graph.by_kind("api")}
-    pages = []
-    for ui in graph.by_kind("ui"):
-        route = ui.props["path"] if ui.props["path"] not in api_paths \
-            else f'/{ui.name}.html'
-        pages.append((route, ui.name, _page_html(graph, model, ui)))
-    return pages
+
+def _database_runtime(graph: Graph, model: dict) -> str:
+    """Default shared database, or opt-in private databases for a small roster."""
+    protected = bool(graph.by_kind("api")) and all(auth_roles(api) for api in graph.by_kind("api"))
+    if not protected:
+        return f"""
+if(process.env.AKSIR_USERS_FILE!==undefined)throw Error("Private mode requires auth on every API");
+const db = new DatabaseSync(process.env.AKSIR_DB ?? "aksir.db");
+{_migration_js(model)}
+const sharedDB=db;
+"""
+    return f"""
+const databasePath = process.env.AKSIR_DB ?? "aksir.db";
+function openDatabase(path) {{
+  const db = new DatabaseSync(path);
+  {_migration_js(model)}
+  return db;
+}}
+const privateMode = process.env.AKSIR_USERS_FILE !== undefined;
+const users = [];
+if (privateMode) {{
+  const records = JSON.parse(readFileSync(process.env.AKSIR_USERS_FILE, "utf8"));
+  if (!Array.isArray(records) || !records.length || records.length > 64)
+    throw Error("Expected 1 to 64 private users");
+  const ids = new Set(), tokens = new Set();
+  for (const u of records) {{
+    if (!u || typeof u.id !== "string" || !/^[a-zA-Z0-9_-]{{1,64}}$/.test(u.id) ||
+        typeof u.role !== "string" || !/^[a-z][a-z0-9_-]*$/.test(u.role) ||
+        typeof u.tokenSha256 !== "string" || !/^[a-f0-9]{{64}}$/.test(u.tokenSha256) ||
+        !Number.isSafeInteger(u.expires) || ids.has(u.id) || tokens.has(u.tokenSha256))
+      throw Error("Invalid or duplicate private user");
+    ids.add(u.id); tokens.add(u.tokenSha256);
+    users.push({{id:u.id,role:u.role,expires:u.expires,digest:Buffer.from(u.tokenSha256,"hex")}});
+  }}
+}}
+const sharedDB = privateMode ? null : openDatabase(databasePath);
+const privateDBs = new Map();
+function personalDB(id) {{
+  if (!privateDBs.has(id)) {{
+    const key = createHash("sha256").update(id).digest("hex");
+    const path = databasePath === ":memory:" ? databasePath : databasePath + "." + key;
+    privateDBs.set(id, openDatabase(path));
+  }}
+  return privateDBs.get(id);
+}}
+"""
+
+
+_REQUEST_AUTH = """
+let db = sharedDB, actor = null;
+function authenticate(req, roles) {
+  if (!privateMode) return authCheck(req, roles);
+  const match = /^Bearer (.+)$/.exec(req.headers.authorization ?? "");
+  if (!match) return 401;
+  const digest = createHash("sha256").update(match[1]).digest();
+  let user;
+  for (const entry of users) if (timingSafeEqual(digest, entry.digest)) user = entry;
+  if (!user || user.expires <= Date.now()/1000) return 401;
+  if (!roles.includes("any") && !roles.includes(user.role)) return 403;
+  actor = Object.freeze({id:user.id, role:user.role});
+  db = personalDB(user.id);
+  return 0;
+}
+"""
+
+
+def _pages_js(pages) -> str:
+    """Load the sibling landing page once, with a graph-specific content check."""
+    if not pages:
+        return "{}"
+    first, _, page = pages[0]
+    digest = hashlib.sha256(page.encode()).hexdigest()
+    rest = "".join(f",{js_str(route)}:{js_str(html)}" for route, _, html in pages[1:])
+    return f"""(()=>{{
+const page=readFileSync(new URL("./index.html",import.meta.url),"utf8").replace(/\\r\\n/g,"\\n");
+if(createHash("sha256").update(page).digest("hex")!=="{digest}")throw Error("index.html differs from build");
+return {{{js_str(first)}:page{rest}}};
+}})()"""
 
 
 def _server_ts(graph: Graph, model: dict) -> str:
     pages = ui_pages(graph, model)
-    pages_obj = "{" + ",".join(
-        f'{js_str(route)}:{js_str(html_text)}'
-        for route, _name, html_text in pages) + "}"
+    pages_obj = _pages_js(pages)
+    auth = "const db=sharedDB, actor=null;"
+    if graph_auth_roles(graph):
+        if all(auth_roles(a) for a in graph.by_kind("api")):
+            auth = _REQUEST_AUTH
+        else:
+            auth += "const authenticate=authCheck;"
     first_route = pages[0][0] if pages else "/"
     handlers = "\n".join(_handlers_js(graph, model))
     # Custom-logic imports: module paths are relative to this
@@ -702,18 +819,41 @@ def _server_ts(graph: Graph, model: dict) -> str:
 import {{createServer}} from "node:http";
 import {{DatabaseSync}} from "node:sqlite";
 import {{randomUUID,createHash,timingSafeEqual}} from "node:crypto";
-const db=new DatabaseSync(process.env.AKSIR_DB??"aksir.db");
-{_migration_js(model)}
+import {{readFileSync}} from "node:fs";
+{_database_runtime(graph, model)}
 {_auth_runtime_js(graph)}
+// Only list templates are cached. Filter values are SQL parameters.
+const statements=new WeakMap();
+function cached(db,sql){{
+  if(!statements.has(db))statements.set(db,new Map());
+  const cache=statements.get(db);
+  if(!cache.has(sql))cache.set(sql,db.prepare(sql));
+  return cache.get(sql);
+}}
+const HEADERS={json.dumps(response_headers(pages))};
 const PAGES={pages_obj};
 const FIRST_PAGE={js_str(first_route)};
 createServer(async(req,res)=>{{
-const send=(code,body,type="application/json")=>{{if(res.headersSent)return;res.writeHead(code,{{"content-type":type,"x-aksir-graph":{js_str(graph.hash)}}});res.end(typeof body==="string"?body:JSON.stringify(body));}};
+{auth}
+if(process.env.AKSIR_AUDIT==="1")res.once("finish",()=>console.info(JSON.stringify({{
+  method:req.method,status:res.statusCode,user:actor?.id??null,at:new Date().toISOString()
+}})));
+const send=(code,body,type="application/json")=>{{if(res.headersSent)return;res.writeHead(code,{{...HEADERS,"content-type":type,"x-aksir-graph":{js_str(graph.hash)}}});res.end(typeof body==="string"?body:JSON.stringify(body));}};
 const readBody=(req,res)=>new Promise(resolve=>{{
 let size=0;const chunks=[];let done=false;
 const finish=v=>{{if(!done){{done=true;resolve(v);}}}};
-req.on("data",c=>{{size+=c.length;if(size>{BODY_LIMIT}){{send(413,{{error:"request body too large"}});req.destroy();finish(null);return;}}chunks.push(c);}});
-req.on("end",()=>{{let b;try{{b=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{{}}");}}catch{{send(400,{{error:"invalid json"}});return finish(null);}}
+req.on("data",c=>{{
+  if(done)return;
+  size+=c.length;
+  if(size>{BODY_LIMIT}){{
+    // Discard further chunks without resetting the socket before the 413 is flushed.
+    chunks.length=0;
+    send(413,{{error:"request body too large"}});
+    return finish(null);
+  }}
+  chunks.push(c);
+}});
+req.on("end",()=>{{if(done)return;let b;try{{b=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{{}}");}}catch{{send(400,{{error:"invalid json"}});return finish(null);}}
 if(b===null||typeof b!=="object"||Array.isArray(b)){{send(422,{{error:"request body must be a JSON object"}});return finish(null);}}
 finish(b);}});
 req.on("error",()=>{{send(400,{{error:"request error"}});finish(null);}});
@@ -729,101 +869,6 @@ send(404,{{error:"not found"}});
 }}catch(e){{send(500,{{error:"internal error"}});}}
 }}).listen(Number(process.env.PORT??8787),()=>console.log({js_str("aksir app graph " + graph.hash)}));
 """
-
-
-def _page_html(graph: Graph, model: dict, ui) -> str:
-    ent = model[ui.props["entity"]]
-    fields = [f for f in ui.props.get("fields", [])
-              if f in ent["public_fields"]]
-    form_fields = [f for f in fields if f != "id"]
-    list_node = next((a for a in graph.by_kind("api")
-                      if a.props["method"] == "GET"
-                      and "{id}" not in a.props["path"]
-                      and (a.props.get("output") or "").startswith("[")
-                      and (a.props.get("output") or "").strip("[]?")
-                      == ui.props["entity"]), None)
-    list_api = list_node.props["path"] if list_node else "/"
-    form_api = next((a for a in graph.by_kind("api")
-                     if a.name == ui.props.get("form_api")), None)
-    post_path = form_api.props["path"] if form_api else list_api
-    needs_auth = bool((list_node and auth_roles(list_node))
-                      or (form_api and auth_roles(form_api)))
-    field_types = {f: ent["fields"][f]["type"] for f in form_fields}
-    inputs = []
-    for f in form_fields:
-        t = ent["fields"][f]["type"]
-        input_type = ("checkbox" if t == "bool"
-                      else "number" if t in ("money", "int", "float",
-                                             "decimal") else "text")
-        required = "" if t == "bool" or ent["fields"][f]["optional"] \
-            else " required"
-        inputs.append(
-            f'      <label>{html.escape(f)} '
-            f'<input name="{html.escape(f, quote=True)}" '
-            f'type="{input_type}"{required}></label>')
-    title = html.escape(ui.name)
-    heading = html.escape(ui.props["entity"])
-    page = f"""<!doctype html>
-<!-- Generated by Aksir from graph {graph.hash} - do not edit. -->
-<html lang="en"><head><meta charset="utf-8">
-<title>{title}</title></head><body>
-<h1>{heading}</h1>
-<ul id="items"></ul>
-<form id="create">
-{chr(10).join(inputs)}
-  <button type="submit">Create</button>
-</form>
-<script>
-const API = {js_str(list_api)};
-const POST_API = {js_str(post_path)};
-const FIELDS = {json.dumps(fields)};
-const FIELD_TYPES = {json.dumps(field_types)};
-const NEEDS_AUTH = {json.dumps(needs_auth)};
-function authHeaders() {{
-  if (!NEEDS_AUTH) return {{}};
-  let t = sessionStorage.getItem("aksir-token");
-  if (!t) {{
-    t = prompt("Bearer token") || "";
-    if (t) sessionStorage.setItem("aksir-token", t);
-  }}
-  return t ? {{ authorization: "Bearer " + t }} : {{}};
-}}
-async function load() {{
-  const resp = await fetch(API, {{ headers: authHeaders() }});
-  if (resp.status === 401 || resp.status === 403)
-    sessionStorage.removeItem("aksir-token");
-  const data = await resp.json().catch(() => []);
-  const rows = Array.isArray(data) ? data : (data.data || []);
-  const list = document.getElementById("items");
-  list.replaceChildren();
-  for (const r of rows) {{
-    const li = document.createElement("li");
-    li.textContent = FIELDS.map(f => r[f] ?? "").join(" - ");
-    list.appendChild(li);
-  }}
-}}
-document.getElementById("create").addEventListener("submit", async (e) => {{
-  e.preventDefault();
-  const data = {{}};
-  for (const [k, t] of Object.entries(FIELD_TYPES)) {{
-    const el = e.target.elements.namedItem(k);
-    if (!el) continue;
-    if (t === "bool") data[k] = el.checked;
-    else if (["money", "int", "float", "decimal"].includes(t))
-      data[k] = Number(el.value);
-    else data[k] = el.value;
-  }}
-  const resp = await fetch(POST_API, {{ method: "POST",
-    headers: {{ ...authHeaders(), "content-type": "application/json" }},
-    body: JSON.stringify(data) }});
-  if (resp.status === 401 || resp.status === 403)
-    sessionStorage.removeItem("aksir-token");
-  e.target.reset(); load();
-}});
-load();
-</script></body></html>
-"""
-    return "\n".join(ln.strip() for ln in page.splitlines() if ln.strip()) + "\n"
 
 
 def _index_html(graph: Graph, model: dict) -> str:
@@ -854,6 +899,12 @@ def build(graph: Graph, out_dir: str) -> list[str]:
 # (null/object/array for a bool, string for a number) fail validation
 # instead of being coerced or crashing the server.
 RUST_JSON_RUNTIME = r'''
+fn search_query(query: &str) -> Option<String> {
+    let raw = query.split('&').find_map(|kv| kv.strip_prefix("q=")).unwrap_or("");
+    let q = url_decode(&raw.replace('+', " "))?;
+    if q.contains('\0') || q.chars().count() > 100 { return None; }
+    Some(q.to_ascii_lowercase())
+}
 fn json_string(s: &str) -> Option<(String, usize)> {
     let b = s.as_bytes();
     if b.first() != Some(&b'"') { return None; }

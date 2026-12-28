@@ -6,15 +6,17 @@ ids/pagination/patch bodies 422; secret fields are updatable but
 never returned; auth applies to writes exactly like POST.
 """
 
+import hashlib
 import json
 import os
 import pathlib
 import shutil
 import socket
 import subprocess
-import tempfile
 import time
 import unittest
+
+from server_support import server_dir, stop_server
 import urllib.error
 import urllib.request
 
@@ -52,7 +54,8 @@ def request(port, method, path, body=None, token="admin-secret"):
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read() or b"{}")
+        with e:
+            return e.code, json.loads(e.read() or b"{}")
 
 
 def wait_up(port, proc, path="/products"):
@@ -88,6 +91,8 @@ def crud_flow(test, port):
     test.assertEqual(code, 422)
     code, _ = request(port, "PATCH", f"/products/{pid}", {})
     test.assertEqual(code, 422)  # empty patch
+    code, _ = request(port, "PATCH", f"/products/{pid}", {"price": None})
+    test.assertEqual(code, 422)  # a present required field cannot be null
     code, put = request(port, "PUT", f"/products/{pid}",
                         {"name": "Teh", "price": 8000, "active": False})
     test.assertEqual((code, put["name"], put["active"]),
@@ -125,6 +130,9 @@ def pagination_flow(test, port):
     test.assertEqual((page["total"], len(page["data"])), (3, 1))
     code, page = request(port, "GET", "/products?limit=9999", token=None)
     test.assertEqual(page["limit"], 500)  # clamped, documented
+    for query, count in (("p2", 1), ("P", 3), ("%25", 0), ("unknown", 0)):
+        code, page = request(port, "GET", "/products?q="+query+"&limit=1", token=None)
+        test.assertEqual((code, page["total"], len(page["data"])), (200, count, min(count, 1)))
     for bad in ("limit=abc", "limit=0", "limit=-1", "offset=-1",
                 "offset=1.5"):
         code, _ = request(port, "GET", f"/products?{bad}", token=None)
@@ -168,7 +176,7 @@ class ParserCheckerCrudTest(unittest.TestCase):
         self.assertIn("delete", doc["paths"]["/products/{id}"])
         list_params = {p["name"] for p in
                        doc["paths"]["/products"]["get"]["parameters"]}
-        self.assertEqual(list_params, {"limit", "offset"})
+        self.assertEqual(list_params, {"limit", "offset", "q"})
         tools = {t["name"]: t for t in mcp_tools(graph)["tools"]}
         self.assertIn("id", tools["deleteProduct"]["inputSchema"]
                       ["properties"])
@@ -194,24 +202,49 @@ class TypeScriptCrudTest(unittest.TestCase):
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(proc.kill)
+        self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port
 
+    def test_personal_databases_are_isolated(self):
+        with server_dir(self) as tmp:
+            private = GRAPH.replace("-> [Product] cap", "-> [Product] auth { any } cap").replace(
+                "-> Product cap", "-> Product auth { any } cap")
+            build(parse(private), tmp)
+            users = [{"id": name, "role": "admin", "expires": expiry,
+                      "tokenSha256": hashlib.sha256(name.encode()).hexdigest()}
+                     for name, expiry in (("alice",4102444800), ("bob",4102444800), ("old",1))]
+            config = pathlib.Path(tmp)/"users.json"
+            config.write_text(json.dumps(users))
+            port = free_port()
+            proc = subprocess.Popen(["node","server.ts"], cwd=tmp, stdout=subprocess.DEVNULL,
+                env={**os.environ, "PORT":str(port), "AKSIR_USERS_FILE":str(config), **TOKENS})
+            self.addCleanup(stop_server,proc)
+            wait_up(port,proc,path="/")
+            code, row = request(port,"POST","/products",{"name":"Private","price":1,"active":True},"alice")
+            self.assertEqual(code,201)
+            self.assertEqual(request(port,"GET","/products",token="alice")[1]["total"],1)
+            self.assertEqual(request(port,"GET","/products",token="bob")[1]["total"],0)
+            for method in ("GET","DELETE"):
+                self.assertEqual(request(port,method,"/products/"+row["id"],token="bob")[0],404)
+            for token in ("old", "admin-secret", None):
+                self.assertEqual(request(port,"GET","/products",token=token)[0],401)
+
     def test_crud_flow(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             crud_flow(self, self.run_server(tmp))
 
     def test_pagination(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             pagination_flow(self, self.run_server(tmp))
 
 
-@unittest.skipUnless(pathlib.Path(RUSTC).exists(), "rustc required")
+@unittest.skipUnless(pathlib.Path(RUSTC).exists() and pathlib.Path("/lib/x86_64-linux-gnu/libsqlite3.so.0").exists(),
+                     "requires rustc and the Linux x86-64 SQLite linker target")
 class RustCrudTest(unittest.TestCase):
     def test_crud_and_pagination(self):
         from aksir.codegen_rust import build_rust
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_rust(parse(GRAPH), tmp)
             proc_build = subprocess.run(
                 [RUSTC, "-O", "main.rs", "-C",
@@ -226,7 +259,7 @@ class RustCrudTest(unittest.TestCase):
                                     cwd=tmp, env=env,
                                     stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             crud_flow(self, port)
             pagination_flow(self, port)
@@ -237,7 +270,7 @@ class RustCrudTest(unittest.TestCase):
 class WasmCrudTest(unittest.TestCase):
     def test_crud_and_pagination(self):
         from aksir.codegen_wasm import build_wasm
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_wasm(parse(GRAPH), tmp)
             proc_build = subprocess.run(
                 [RUSTC, "--target", "wasm32-unknown-unknown", "-O",
@@ -252,7 +285,7 @@ class WasmCrudTest(unittest.TestCase):
             proc = subprocess.Popen(["node", "host.mjs"], cwd=tmp,
                                     env=env, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             crud_flow(self, port)
             pagination_flow(self, port)

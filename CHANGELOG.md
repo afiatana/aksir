@@ -1,0 +1,37 @@
+# Changelog
+
+## [0.4.0] - 2026-12-28
+
+Aksir remains in alpha. Review generated applications before deployment.
+
+### Added
+
+- Preview patches with CLI --dry-run or MCP dry_run. Inspect affected nodes,
+  endpoints, declared budgets and schema or permission changes before writing.
+- Generate responsive CRUD forms with search, pagination and error feedback.
+- Run a control-loop simulation with a missing sensor sample. Simulate small
+  circuits locally and export OpenQASM 3. Both tools are software models.
+- Use the optional private TypeScript mode with separate per-user SQLite files.
+  Check build manifests with Guard and optionally scan using Defender or ClamAV.
+
+### Changed
+
+- Regenerate clients and MCP integrations. Send path IDs separately from
+  write bodies. Omit id, secret and pii fields from the body. PATCH needs
+  at least one writable field.
+- Deploy index.html alongside the TypeScript server or WASM host. UI forms
+  require a matching POST. Bind ambiguous lists explicitly with via.
+- Back up existing SQLite databases and resolve missing or duplicate IDs
+  before upgrading. CRUD storage requires a public UUID id.
+- WASM builds that depend on external ports now fail at build time.
+  Switch those graphs to TypeScript. CPU and token checks now include
+  the full declared call path and may reject previously accepted graphs.
+
+### Fixed
+
+- Deliver HTTP 413 for oversized uploads without immediately resetting the socket.
+
+- Keep form input on failed writes and resolve list routes deterministically.
+- Coordinate in-place patch writers and recheck graph hashes before replacement.
+- Detect usable Python interpreters on Windows and isolate the bundled npm
+  compiler from Python modules in the calling project.

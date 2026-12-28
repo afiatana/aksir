@@ -13,7 +13,40 @@ that run light on CPU and low-memory devices.
 > generate — strict parsing, checked budgets/capabilities, and generated
 > servers that validate input and do not crash on hostile bodies.
 
-## Install (v0.3.0 alpha)
+## Try Aksir 0.4.0
+
+Run these examples from the [repository](https://github.com/afiatana/aksir)
+root with Python 3.10+ and Node 24+. See the [upgrade notes](https://github.com/afiatana/aksir/blob/main/CHANGELOG.md)
+before regenerating an existing project.
+
+~~~sh
+python -m aksir check examples/shop-crud.aks --json
+python -m aksir patch examples/shop.aks examples/add-search.patch.json --dry-run --json
+python -m aksir build examples/shop-crud.aks --out dist
+python -m aksir guard dist --write-manifest trusted.json --json
+python -m aksir guard dist --verify trusted.json --json
+python -m aksir simulate examples/robot.aks --missing-at 3 --json
+python -m aksir quantum examples/bell.json --json
+~~~
+
+Run the Node server with **node dist/server.ts** and open http://localhost:8787/.
+The shop list is public. To create, edit or delete products, set
+AKSIR_TOKEN_ADMIN to a randomly generated secret in the server environment
+before starting, and enter it in the page's access field. Keep the database
+outside the build tree. Deploy index.html alongside server.ts or host.mjs.
+For an example with no public data routes see [private mode](https://github.com/afiatana/aksir/blob/main/docs/private-mode.md).
+
+- [Guard](https://github.com/afiatana/aksir/blob/main/docs/guard.md) supports local Defender and ClamAV scans.
+  Integrity verification alone does not scan for malware.
+- [Circuit simulation and OpenQASM](https://github.com/afiatana/aksir/blob/main/docs/quantum.md) are local tools.
+- The [compiler guide](https://github.com/afiatana/aksir/blob/main/llms.txt) covers graph edits. Use the [specification](https://github.com/afiatana/aksir/blob/main/docs/graph-ir-spec.md#full-stack-development-revision)
+  for UI bindings, budgets and storage. The generated client accepts
+  per-call baseUrl, fetch, token or getToken options.
+- In-place patch writers coordinate with a .lock file and check the current
+  hash before replacement. Choose a new output path when making a copy.
+  Provenance is appended separately after the graph has been saved.
+
+## Install (v0.4.0 alpha)
 
 ```sh
 pip install aksir     # PyPI: full CLI
@@ -30,7 +63,7 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
   delta patches per node against content hashes, with a provenance trail
   (`aksir explain`) recording which agent changed what and why.
 - **Static checks.** Capabilities (whitelist; typos are errors), secret/pii
-  data flow to UI and egress ports, and composed CPU budgets are checked
+  data flow to UI and egress ports, and composed CPU and token budgets are checked
   at build time with machine-readable diagnostics. Budgets are **not**
   enforced at runtime yet — there is no scheduler quota or deadline.
 - **Auth.** An api may declare `auth { admin, editor }` (or `auth { any }`);
@@ -38,14 +71,13 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
   `Authorization: Bearer <token>` against env `AKSIR_TOKEN_<ROLE>` with
   constant-time comparison: 401 missing/invalid, 403 wrong role, and 503
   fail-closed when a declared role's token env is not configured — never
-  silently public. Bearer role tokens only: no users, sessions, or OAuth
-  yet, and one shared token per role. Example: `examples/shop-auth.aks`.
+  silently public. The default uses one shared token per role. TypeScript can also isolate users with expiring credentials. Example: `examples/shop-auth.aks`.
 - **Codegen.** TypeScript (Node, zero dependencies), native Rust
   (zero crates), and WASM targets from the same graph: list/create APIs
   (full CRUD: GET list/single, POST, PUT, PATCH, DELETE on `{id}`
   paths, paginated lists), one page per UI node, SQLite schema with additive
-  startup migration (new columns only), typed interop ports with
-  server-side invocation, plus OpenAPI, MCP tool definitions, and a
+  startup migration and indexed IDs, typed interop ports with
+  server-side invocation on TS and HTTP-only Rust, plus OpenAPI, MCP tool definitions, and a
   typed client. Generated servers size-cap and strictly type-validate
   request bodies and answer 500 instead of dying on handler errors.
 - **Custom-logic escape hatch.** A typed `fn` node points at
@@ -65,9 +97,9 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
   control-loop safety envelopes are checked and simulated in a
   deterministic digital twin. This is simulation, not safety
   certification; there is no ROS 2 adapter yet.
-- **Agent tooling.** [`llms.txt`](llms.txt) is one compact file an LLM can
+- **Agent tooling.** [`llms.txt`](https://github.com/afiatana/aksir/blob/main/llms.txt) is one compact file an LLM can
   read to write correct `.aks` first try (every example in it is tested);
-  [`docs/grammar.ebnf`](docs/grammar.ebnf) is the formal grammar;
+  [`docs/grammar.ebnf`](https://github.com/afiatana/aksir/blob/main/docs/grammar.ebnf) is the formal grammar;
   `aksir check --json` reports all parse errors in one pass with line
   numbers and repair hints, and checker diagnostics carry node lines.
   `aksir mcp` serves the same operations over MCP (below).
@@ -97,10 +129,8 @@ Claude Code one-liner: `claude mcp add aksir -- aksir mcp`.
 
 ## Roadmap (not implemented)
 
-- Users, passwords, sessions, OAuth/OIDC, token expiry/rotation, and
-  per-user identity/audit — today auth is shared bearer role tokens only.
-- Real-app basics beyond CRUD: primary keys/constraints beyond types,
-  relations, filtering/sorting, path parameters other than `{id}`.
+- Self-service accounts, password login, sessions, OAuth/OIDC and automatic token rotation.
+- Real-app basics beyond CRUD: custom constraints, relations, advanced filtering/sorting, path parameters other than `{id}`.
 - Runtime budget enforcement, realtime channels, ROS 2/DDS/MQTT
   adapters, GPU/VRAM budget algebra, destructive/rename migrations,
   and formal proof for critical modules.

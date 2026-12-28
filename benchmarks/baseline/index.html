@@ -11,9 +11,12 @@
 const API = "/products";
 const FIELDS = ["name", "price"];
 async function load() {
-  const rows = await (await fetch(API)).json();
-  document.getElementById("items").innerHTML =
-    rows.map(r => "<li>" + FIELDS.map(f => r[f]).join(" - ") + "</li>").join("");
+  const {data} = await (await fetch(API)).json();
+  document.getElementById("items").replaceChildren(...data.map(row => {
+    const li = document.createElement("li");
+    li.textContent = FIELDS.map(key => row[key]).join(" - ");
+    return li;
+  }));
 }
 document.getElementById("create").addEventListener("submit", async (e) => {
   e.preventDefault();

@@ -14,7 +14,17 @@ from .parser import Graph, Node, ParseError, parse
 
 
 class PatchError(Exception):
-    pass
+    def __init__(self, message, diagnostics=None):
+        super().__init__(message)
+        self.diagnostics = diagnostics or []
+
+
+def rejection(exc):
+    diagnostics = exc.diagnostics() if isinstance(exc, ParseError) else getattr(exc, "diagnostics", [])
+    if not diagnostics:
+        diagnostics = [{"code": "AKS-PATCH-001", "message": str(exc),
+                        "repair": "check patch syntax and refresh the graph and node hashes"}]
+    return {"ok": False, "error": f"patch rejected: {exc}", "diagnostics": diagnostics}
 
 
 def _budget_text(budget: dict) -> str:
@@ -88,6 +98,8 @@ def serialize(graph: Graph) -> str:
             line = f"ui {node.name} {p['path']} list {p['entity']}"
             if p.get("fields"):
                 line += " fields { " + ", ".join(p["fields"]) + " }"
+            if p.get("list_api"):
+                line += f" via {p['list_api']}"
             if p.get("form_api"):
                 line += f" form {p['form_api']}"
             if p.get("cap"):
@@ -135,9 +147,12 @@ def _node_from_line(line: str) -> Node:
 
 
 def apply_patch(graph: Graph, patch: dict) -> Graph:
+    if not isinstance(patch, dict) or not isinstance(patch.get("ops"), list):
+        raise PatchError("expected an object with ops array")
     prov = patch.get("provenance") or {}
-    if not all(prov.get(k) for k in ("agent", "intent")) \
-            or not isinstance(prov.get("tokens"), int):
+    if (not isinstance(prov, dict)
+            or not all(isinstance(prov.get(k), str) and prov[k].strip() for k in ("agent", "intent"))
+            or type(prov.get("tokens")) is not int or prov["tokens"] < 0):
         raise PatchError("provenance requires agent, intent, tokens")
     if patch.get("base") != graph.hash:
         raise PatchError(
@@ -172,8 +187,10 @@ def apply_patch(graph: Graph, patch: dict) -> Graph:
             del new.nodes[node_id]
         else:
             raise PatchError(f"unknown op {kind}")
+    if len(new.by_kind("app")) != 1:
+        raise PatchError("graph must have exactly one app")
     diags = check(new)
     if diags:
         raise PatchError("patched graph rejected by checker: "
-                         + "; ".join(f"{d['code']} {d['node']}" for d in diags))
+                         + "; ".join(f"{d['code']} {d['node']}" for d in diags), diags)
     return new

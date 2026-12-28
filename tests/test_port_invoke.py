@@ -12,10 +12,11 @@ import pathlib
 import shutil
 import socket
 import subprocess
-import tempfile
 import threading
 import time
 import unittest
+
+from server_support import server_dir, stop_server
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -75,7 +76,8 @@ def post(url, payload):
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read())
+        with e:
+            return e.code, json.loads(e.read())
 
 
 def wait_up(port, proc):
@@ -105,12 +107,12 @@ class TypeScriptPortInvokeTest(unittest.TestCase):
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(proc.kill)
+        self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port
 
     def test_handler_calls_port_and_merges_response(self):
-        with tempfile.TemporaryDirectory() as tmp, MockPort() as mock:
+        with server_dir(self) as tmp, MockPort() as mock:
             port = self.run_server(tmp, mock.url)
             code, body = post(f"http://127.0.0.1:{port}/checkout",
                               {"total": 42, "status": "new"})
@@ -122,7 +124,7 @@ class TypeScriptPortInvokeTest(unittest.TestCase):
             self.assertNotIn("cost", json.dumps(mock.received))
 
     def test_port_failure_is_502_without_partial_write(self):
-        with tempfile.TemporaryDirectory() as tmp, MockPort(500) as mock:
+        with server_dir(self) as tmp, MockPort(500) as mock:
             port = self.run_server(tmp, mock.url)
             code, body = post(f"http://127.0.0.1:{port}/checkout",
                               {"total": 42, "status": "new"})
@@ -139,10 +141,11 @@ RUSTC = shutil.which("rustc") or str(
     pathlib.Path.home() / ".cargo" / "bin" / "rustc")
 
 
-@unittest.skipUnless(pathlib.Path(RUSTC).exists(), "rustc required")
+@unittest.skipUnless(pathlib.Path(RUSTC).exists() and pathlib.Path("/lib/x86_64-linux-gnu/libsqlite3.so.0").exists(),
+                     "requires rustc and the Linux x86-64 SQLite linker target")
 class RustPortInvokeTest(unittest.TestCase):
     def test_handler_calls_http_port_and_merges_response(self):
-        with tempfile.TemporaryDirectory() as tmp, MockPort() as mock:
+        with server_dir(self) as tmp, MockPort() as mock:
             build_rust(payments_graph(), tmp)
             subprocess.run(
                 [RUSTC, "-O", "main.rs", "-C",
@@ -156,7 +159,7 @@ class RustPortInvokeTest(unittest.TestCase):
             proc = subprocess.Popen(
                 [str(pathlib.Path(tmp) / "app")], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             code, body = post(f"http://127.0.0.1:{port}/checkout",
                               {"total": 42, "status": "new"})
@@ -167,7 +170,7 @@ class RustPortInvokeTest(unittest.TestCase):
     def test_https_port_is_502_not_crash(self):
         # Example port URL is https; without env override the zero-crate
         # Rust target must answer a clean 502.
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_rust(payments_graph(), tmp)
             subprocess.run(
                 [RUSTC, "-O", "main.rs", "-C",
@@ -181,7 +184,7 @@ class RustPortInvokeTest(unittest.TestCase):
             proc = subprocess.Popen(
                 [str(pathlib.Path(tmp) / "app")], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             code, body = post(f"http://127.0.0.1:{port}/checkout",
                               {"total": 42, "status": "new"})

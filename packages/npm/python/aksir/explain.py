@@ -13,11 +13,13 @@ from __future__ import annotations
 import difflib
 import json
 import pathlib
+import tempfile
+import os
 from datetime import datetime, timezone
 
 from .checker import budget_report
-from .parser import Graph, Node
-from .patch import serialize
+from .parser import Graph, Node, parse
+from .patch import PatchError, serialize
 
 
 def provenance_path(aks_path: str | pathlib.Path) -> pathlib.Path:
@@ -92,7 +94,9 @@ def _edges_out(graph: Graph, node: Node) -> list[dict]:
         add("output", _entity_ref(p.get("output")))
     elif node.kind == "ui":
         add("lists", f"entity.{p['entity']}")
-        add("form", f"api.{p['form_api']}" if p.get("form_api") else None)
+        from .operations import ui_actions
+        for rel, api in ui_actions(graph, node):
+            add(rel, api.id)
     elif node.kind == "control-loop":
         add("reads", f"sensor.{p['reads']}")
         add("writes", f"actuator.{p['writes']}")
@@ -171,3 +175,80 @@ def similar_ids(graph: Graph, node_id: str) -> list[str]:
     partial = [i for i in ids
                if node_id.lower() in i.lower() and i not in close]
     return (close + partial)[:5]
+
+def patch_impact(old: Graph, new: Graph) -> dict:
+    """Report a compact semantic diff including transitive dependents."""
+    before, after = set(old.nodes), set(new.nodes)
+    modified = {k for k in before & after if old.nodes[k].hash != new.nodes[k].hash}
+    changed = (before ^ after) | modified
+    reverse = {}
+    for graph in (old, new):
+        for node in graph.nodes.values():
+            for edge in _edges_out(graph, node):
+                reverse.setdefault(edge["node"], set()).add(node.id)
+    seen, pending = set(changed), list(changed)
+    while pending:
+        for key in reverse.get(pending.pop(), ()):
+            if key not in seen:
+                seen.add(key)
+                pending.append(key)
+    endpoints, budgets = {}, {}
+    for key in sorted(changed):
+        left = old.nodes[key].props if key in before else {}
+        right = new.nodes[key].props if key in after else {}
+        if key.startswith("api."):
+            routes = [{"method": props["method"], "path": props["path"]} if props else None
+                      for props in (left, right)]
+            if routes[0] != routes[1]:
+                endpoints[key] = {"before": routes[0], "after": routes[1]}
+        previous, current = left.get("budget") or None, right.get("budget") or None
+        if previous != current:
+            budgets[key] = {"before": previous, "after": current}
+    return {"added": sorted(after - before), "removed": sorted(before - after),
+            "endpoints": endpoints, "budgets": budgets,
+            "modified": sorted(modified), "dependents": sorted(seen - changed),
+            "review_schema": sorted(k for k in changed if k.startswith("entity.")),
+            "review_access": sorted(k for k in changed if any(
+                (old.nodes[k].props.get(field) if k in before else None) !=
+                (new.nodes[k].props.get(field) if k in after else None)
+                for field in ("auth", "cap")))}
+
+
+def save_patch(source, output, old: Graph, new: Graph, patch: dict):
+    """Serialize cooperating writers. Replacement of the graph itself is atomic."""
+    source, dest = pathlib.Path(source).resolve(), pathlib.Path(output).resolve()
+    lock = pathlib.Path(str(dest) + ".lock")
+    if dest != source and dest.exists():
+        raise PatchError("output exists, use a new file or patch the source in place")
+    try:
+        with lock.open("x", encoding="ascii") as f:
+            f.write(str(os.getpid()))
+    except FileExistsError as exc:
+        raise PatchError("output is locked by another writer") from exc
+    tmp = None
+    try:
+        if parse(source.read_text(encoding="utf-8")).hash != old.hash:
+            raise PatchError("stale base, reload before writing")
+        if dest != source and dest.exists():
+            raise PatchError("another writer created the output")
+        text = serialize(new)
+        if parse(text).hash != new.hash:
+            raise PatchError("serialization changed the graph, refusing to write")
+        prior = read_provenance(source)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=dest.parent, delete=False) as stream:
+            tmp = pathlib.Path(stream.name)
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if dest == source:
+            os.chmod(tmp, source.stat().st_mode & 0o777)
+        tmp.replace(dest)
+        try:
+            record_patch(dest, old.hash, new.hash, patch, prior_entries=prior)
+        except OSError as exc:
+            raise OSError("graph saved, provenance append failed") from exc
+    finally:
+        if tmp:
+            tmp.unlink(missing_ok=True)
+        lock.unlink(missing_ok=True)

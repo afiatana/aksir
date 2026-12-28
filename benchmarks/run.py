@@ -1,7 +1,7 @@
 """First-test benchmark: Aksir-generated shop vs hand-written baseline.
 
-Measures artifact size, idle RSS, and GET latency on the same machine.
-Agent-token cost is reported as a source-size proxy (characters an agent
+Measures artifact size, RSS after warmup, and GET latency on the same machine.
+Agent-token cost is reported as a source-size proxy (bytes an agent
 must emit) and labelled as such; a real agent run is still owed.
 """
 
@@ -11,6 +11,7 @@ import json
 import os
 import pathlib
 import statistics
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,11 @@ from aksir.codegen import build          # noqa: E402
 from aksir.parser import parse           # noqa: E402
 
 
-def _rss_kb(pid: int) -> int:
-    for line in pathlib.Path(f"/proc/{pid}/status").read_text().splitlines():
+def _rss_kb(pid: int) -> int | None:
+    status = pathlib.Path(f"/proc/{pid}/status")
+    if not status.exists():
+        return None
+    for line in status.read_text().splitlines():
         if line.startswith("VmRSS:"):
             return int(line.split()[1])
     return 0
@@ -52,7 +56,27 @@ def _measure(cwd: pathlib.Path, port: int, tmp: str) -> dict:
             data=json.dumps({"name": "Kopi", "price": 15000}).encode(),
             headers={"content-type": "application/json"})
         urllib.request.urlopen(req).read()
-        time.sleep(0.5)
+        # Fail before comparing timing if the two implementations drift.
+        def get(query=""):
+            with urllib.request.urlopen(f"http://localhost:{port}/products"+query,timeout=5) as r:
+                return json.load(r)
+
+        page = get()
+        if (not isinstance(page,dict) or page.get("total") != 1
+                or set(page["data"][0]) != {"id","name","price"}
+                or page["data"][0]["name"] != "Kopi"):
+            raise ValueError(f"unexpected list contract from {cwd.name}")
+        with sqlite3.connect(env["AKSIR_DB"]) as conn:
+            conn.executemany("INSERT INTO product(id,name,price) VALUES (?,?,?)",
+                             [(str(i),f"Item {i}",i) for i in range(1,10000)])
+        conn.close()
+        check = get("?limit=3&offset=200")
+        if (check["total"],len(check["data"]),check["data"][0]["name"]) != (10000,3,"Item 200"):
+            raise ValueError("pagination mismatch")
+        if get("?q=kOpI")["total"] != 1:
+            raise ValueError("search mismatch")
+        for _ in range(20):
+            get()
         rss = _rss_kb(proc.pid)
         lat = []
         for _ in range(100):
@@ -60,7 +84,7 @@ def _measure(cwd: pathlib.Path, port: int, tmp: str) -> dict:
             urllib.request.urlopen(f"http://localhost:{port}/products").read()
             lat.append((time.perf_counter() - t0) * 1000)
         lat.sort()
-        return {"idle_rss_mb": round(rss / 1024, 1),
+        return {"rows": 10000, "samples": 100, "post_warmup_rss_mb": round(rss / 1024, 1) if rss else None,
                 "latency_p50_ms": round(statistics.median(lat), 2),
                 "latency_p95_ms": round(lat[int(len(lat) * 0.95) - 1], 2)}
     finally:
@@ -86,7 +110,7 @@ def main() -> dict:
     return {
         "aksir_generated": aksir,
         "handwritten_baseline": baseline,
-        "agent_source_proxy_chars": {
+        "agent_source_proxy_bytes": {
             "aksir_create_app": aksir_src,
             "aksir_patch_add_search": patch_src,
             "baseline_create_app": baseline_src,

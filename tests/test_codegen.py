@@ -36,7 +36,7 @@ class CodegenTest(unittest.TestCase):
                    "AKSIR_DB": str(pathlib.Path(tmp) / "test.db")}
             proc = subprocess.Popen(
                 ["node", "server.ts"], cwd=tmp, env=env,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, text=True)
             try:
                 deadline = time.time() + 10
                 while True:

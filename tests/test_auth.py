@@ -10,9 +10,10 @@ import pathlib
 import shutil
 import socket
 import subprocess
-import tempfile
 import time
 import unittest
+
+from server_support import server_dir, stop_server
 import urllib.error
 import urllib.request
 
@@ -57,7 +58,8 @@ def request(port, method, path, raw=None, token=None):
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        with e:
+            return e.code, e.read().decode()
 
 
 def wait_up(port, proc):
@@ -149,12 +151,12 @@ class TypeScriptAuthTest(unittest.TestCase):
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(proc.kill)
+        self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port, proc
 
     def test_status_matrix(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port, proc = self.run_server(tmp, TOKENS)
             body = json.dumps({"name": "New", "price": 2}).encode()
             # public stays public
@@ -181,16 +183,16 @@ class TypeScriptAuthTest(unittest.TestCase):
                                      token="viewer-secret")[0], 200)
             self.assertEqual(request(port, "GET", "/stats",
                                      token="admin-secret")[0], 403)
-            # UI prompts/stores token, sends header, no innerHTML
+            # UI keeps token in memory, sends header, no innerHTML
             code, page = request(port, "GET", "/items-ui")
             self.assertEqual(code, 200)
-            self.assertIn("sessionStorage", page)
+            self.assertNotIn("sessionStorage", page)
             self.assertIn("authorization", page)
             self.assertNotIn("innerHTML", page)
             self.assertIsNone(proc.poll())
 
     def test_fail_closed_503_when_env_missing(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             # editor token missing: createItem must not go public,
             # not even for the configured admin token
             port, _proc = self.run_server(
@@ -208,11 +210,12 @@ class TypeScriptAuthTest(unittest.TestCase):
                                      token="viewer-secret")[0], 503)
 
 
-@unittest.skipUnless(pathlib.Path(RUSTC).exists(), "rustc required")
+@unittest.skipUnless(pathlib.Path(RUSTC).exists() and pathlib.Path("/lib/x86_64-linux-gnu/libsqlite3.so.0").exists(),
+                     "requires rustc and the Linux x86-64 SQLite linker target")
 class RustAuthTest(unittest.TestCase):
     def test_rust_target_auth(self):
         from aksir.codegen_rust import build_rust
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_rust(parse(GRAPH), tmp)
             subprocess.run(
                 [RUSTC, "-O", "main.rs",
@@ -228,7 +231,7 @@ class RustAuthTest(unittest.TestCase):
             proc = subprocess.Popen(
                 ["./app"], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             body = json.dumps({"name": "New", "price": 2}).encode()
             self.assertEqual(request(port, "GET", "/public")[0], 200)
@@ -247,7 +250,7 @@ class RustAuthTest(unittest.TestCase):
 class WasmAuthTest(unittest.TestCase):
     def test_wasm_host_enforces_auth(self):
         from aksir.codegen_wasm import build_wasm
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_wasm(parse(GRAPH), tmp)
             proc_build = subprocess.run(
                 [RUSTC, "--target", "wasm32-unknown-unknown", "-O",
@@ -264,7 +267,7 @@ class WasmAuthTest(unittest.TestCase):
             proc = subprocess.Popen(
                 ["node", "host.mjs"], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             body = json.dumps({"name": "New", "price": 2}).encode()
             self.assertEqual(request(port, "GET", "/public")[0], 200)

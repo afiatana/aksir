@@ -47,7 +47,7 @@ api-method      = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" ;
                    without = paginated list. Shapes in spec. *)
 
 ui              = "ui" , name , path , "list" , name ,
-                  [ fields-block ] , [ "form" , name ] ,
+                  [ "via" , name ] , [ fields-block ] , [ "form" , name ] ,
                   [ cap-block ] , [ budget-block ] ;
                 (* fields-block is extracted from anywhere on the
                    line; "form" stays in the head *)
@@ -202,7 +202,7 @@ unit            = letter , { letter | "/" } ;
    - fn input/output are projections of the subject   (AKS-FN-002)
    - fn caps subset of using api caps; cpu api->fn    (AKS-CAP-001,
      composes like api->port                           AKS-BUDGET-001)
-   - composed cpu (api, ui->api, api->port/fn) within
+   - composed cpu/token (ui->api->port/fn) within
      the app cpu bound, path named                   (AKS-BUDGET-001)
    - control-loop cpu within its period              (AKS-BUDGET-002)
    - actuator limit envelope present                 (AKS-SAFE-001)

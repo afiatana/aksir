@@ -13,9 +13,10 @@ import pathlib
 import shutil
 import socket
 import subprocess
-import tempfile
 import time
 import unittest
+
+from server_support import server_dir, stop_server
 import urllib.error
 import urllib.request
 
@@ -47,7 +48,8 @@ def request(method, url, payload=None):
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
     except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read())
+        with e:
+            return e.code, json.loads(e.read())
 
 
 def wait_up(port, proc):
@@ -82,14 +84,14 @@ class FnServerTest(unittest.TestCase):
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(proc.kill)
+        self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port
 
     def test_discount_transforms_before_write_secret_never_passed(self):
         # handlers.ts throws if `cost` reaches it, so a 201 also
         # proves the secret was not passed to the fn.
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port = self.run_server(tmp)
             code, body = request(
                 "POST", f"http://127.0.0.1:{port}/products",
@@ -107,7 +109,7 @@ class FnServerTest(unittest.TestCase):
     def test_fn_throws_502_no_partial_write(self):
         handlers = ("export async function applyDiscount() "
                     "{ throw new Error('boom'); }\n")
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port = self.run_server(tmp, handlers)
             code, body = request(
                 "POST", f"http://127.0.0.1:{port}/products",
@@ -121,7 +123,7 @@ class FnServerTest(unittest.TestCase):
     def test_fn_invalid_output_502_no_partial_write(self):
         handlers = ("export async function applyDiscount(input) "
                     "{ return { ...input, price: 'cheap' }; }\n")
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port = self.run_server(tmp, handlers)
             code, body = request(
                 "POST", f"http://127.0.0.1:{port}/products",
@@ -135,7 +137,7 @@ class FnServerTest(unittest.TestCase):
     def test_fn_secret_in_output_rejected(self):
         handlers = ("export async function applyDiscount(input) "
                     "{ return { ...input, cost: 1 }; }\n")
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port = self.run_server(tmp, handlers)
             code, _ = request(
                 "POST", f"http://127.0.0.1:{port}/products",
@@ -225,14 +227,14 @@ class FnParserCheckerTest(unittest.TestCase):
 
     def test_rust_wasm_build_reject_fn_clearly(self):
         graph = discount_graph()
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             with self.assertRaisesRegex(ValueError, "fn.*rust|rust.*fn"):
                 build_rust(graph, tmp)
             with self.assertRaisesRegex(ValueError, "fn.*wasm|wasm.*fn"):
                 build_wasm(graph, tmp)
 
     def test_cli_rust_build_refused_exit_1(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             code = cli_main(["build", str(EXAMPLES / "shop-discount.aks"),
                              "--target", "rust", "--out", tmp, "--json"])
             self.assertEqual(code, 1)

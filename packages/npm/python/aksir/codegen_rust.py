@@ -23,7 +23,8 @@ from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _entity_model,
                       _index_html, auth_roles, graph_auth_roles,
                       port_env_var, port_for, port_timeout_ms,
                       reject_fn_for_target, rust_str,
-                      sql_ident, token_env_var, ui_pages)
+                      sql_ident, token_env_var, ui_pages,
+                      response_headers, search_clause)
 from .interop import emit_interop
 from .parser import Graph
 
@@ -76,8 +77,9 @@ fn uuid() -> String {
 }
 fn exec(sql: &str) {
     if let Ok(c) = CString::new(sql) {
-        unsafe { sqlite3_exec(DB, c.as_ptr(), std::ptr::null(),
-                              std::ptr::null_mut(), std::ptr::null_mut()); }
+        let rc = unsafe { sqlite3_exec(DB, c.as_ptr(), std::ptr::null(),
+                                       std::ptr::null_mut(), std::ptr::null_mut()) };
+        assert_eq!(rc, 0, "database command failed");
     }
 }
 fn prepare(sql: &str) -> *mut c_void {
@@ -101,7 +103,8 @@ fn migrate(table: &str, cols: &[(&str, &str)]) {
     // column an older database does not have yet (nullable, so old
     // rows read back as null instead of crashing the server).
     let defs: Vec<String> = cols.iter()
-        .map(|(n, t)| format!("\"{}\" {}", n.replace('"', "\"\""), t))
+        .map(|(n, t)| format!("\"{}\" {}{}", n.replace('"', "\"\""), t,
+                              if *n == "id" { " PRIMARY KEY NOT NULL" } else { "" }))
         .collect();
     exec(&format!("CREATE TABLE IF NOT EXISTS \"{}\"({})",
                   table.replace('"', "\"\""), defs.join(",")));
@@ -112,6 +115,7 @@ fn migrate(table: &str, cols: &[(&str, &str)]) {
         while sqlite3_step(stmt) == 100 { have.push(col_text(stmt, 1)); }
         sqlite3_finalize(stmt);
     }
+    let table = table.replace('"', "\"\"");
     for (name, ty) in cols {
         if !have.iter().any(|h| h == name) {
             exec(&format!("ALTER TABLE \"{}\" ADD COLUMN \"{}\" {}",
@@ -119,9 +123,21 @@ fn migrate(table: &str, cols: &[(&str, &str)]) {
                           name.replace('"', "\"\""), ty));
         }
     }
+    if cols.iter().any(|(name, _)| *name == "id") {
+        let stmt = prepare(&format!(r#"SELECT 1 FROM "{}" WHERE id IS NULL OR trim(id)='' LIMIT 1"#, table));
+        let clean = unsafe { let rc = sqlite3_step(stmt); sqlite3_finalize(stmt); rc == 101 };
+        assert!(clean, "invalid id during migration");
+        if have.iter().any(|name| name == "id") {
+            let pk = prepare(&format!(r#"SELECT 1 FROM pragma_table_info('{}') WHERE name='id' AND pk>0"#, table));
+            let indexed = unsafe { let rc = sqlite3_step(pk); sqlite3_finalize(pk); rc == 100 };
+            if !indexed {
+                exec(&format!(r#"CREATE UNIQUE INDEX IF NOT EXISTS "aksir_id_{0}" ON "{0}"(id)"#, table));
+            }
+        }
+    }
 }
 fn respond(stream: &mut std::net::TcpStream, code: u32, ctype: &str, body: &str) {
-    let head = format!("HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\nx-aksir-graph: __HASH__\r\nconnection: close\r\n\r\n",
+    let head = format!("HTTP/1.1 {} X\r\ncontent-type: {}\r\ncontent-length: {}\r\nx-aksir-graph: __HASH__\r\n__HEADERS__connection: close\r\n\r\n",
                        code, ctype, body.len());
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
@@ -369,8 +385,11 @@ def _field_check(fname: str, spec: dict,
         get = f'get_num(&body,{key})'
         rtype, bind = "f64", "num"
     if optional:
+        absent = f"!has_key(&body,{key})"
+        if spec["optional"] or spec["label"] in ("secret", "pii"):
+            absent += f" || is_null_field(&body,{key})"
         code = (f'let v_{fname}: Option<{rtype}> = '
-                f'if !has_key(&body,{key}) || is_null_field(&body,{key}) '
+                f'if {absent} '
                 f'{{ None }} else {{ match {get} '
                 f'{{ Some(v) if {valid} => Some(v), _ => {{ {err} }} }} }};')
     else:
@@ -508,6 +527,7 @@ def _handlers(graph: Graph, model: dict) -> str:
         guard = _auth_guard_rs(api)
         if method == "GET" and not single:
             count = f'SELECT COUNT(*) FROM {sql_ident(ent["table"])}'
+            clause = search_clause(ent, "?1")
             if port is None:
                 tail = ('let merged = format!("{{\\"data\\":{},'
                         '\\"total\\":{},\\"limit\\":{},'
@@ -531,16 +551,26 @@ def _handlers(graph: Graph, model: dict) -> str:
                     "application/json",
                     "{{\\"error\\":\\"invalid limit/offset\\"}}"),
             }};
-            let stmt = prepare({rust_str(count)});
+            let Some(q) = search_query(&query) else {{
+                return respond(&mut stream,422,"application/json",r#"{{"error":"invalid q"}}"#);
+            }};
+            let needle = CString::new(q.as_str()).unwrap();
+            let stmt = prepare(if q.is_empty() {{ {rust_str(count)} }} else {{ {rust_str(count + clause)} }});
+            if !q.is_empty() {{ unsafe {{ sqlite3_bind_text(stmt, 1, needle.as_ptr(), -1, TRANSIENT); }} }}
             let total = unsafe {{
                 let t = if sqlite3_step(stmt) == 100 {{
                     sqlite3_column_double(stmt, 0) as i64 }} else {{ 0 }};
                 sqlite3_finalize(stmt); t
             }};
-            let stmt = prepare({rust_str(select + " LIMIT ? OFFSET ?")});
+            let stmt = prepare(if q.is_empty() {{
+                {rust_str(select + " ORDER BY rowid LIMIT ?2 OFFSET ?3")}
+            }} else {{
+                {rust_str(select + clause + " ORDER BY rowid LIMIT ?2 OFFSET ?3")}
+            }});
             unsafe {{
-                sqlite3_bind_int64(stmt, 1, limit);
-                sqlite3_bind_int64(stmt, 2, offset);
+                if !q.is_empty() {{ sqlite3_bind_text(stmt, 1, needle.as_ptr(), -1, TRANSIENT); }}
+                sqlite3_bind_int64(stmt, 2, limit);
+                sqlite3_bind_int64(stmt, 3, offset);
             }}
             let mut rows = String::from("[");
             let mut first = true;
@@ -836,6 +866,7 @@ def _main_rs(graph: Graph, model: dict) -> str:
                          for f, spec in ent["fields"].items())
         migrations.append(f'migrate({rust_str(ent["table"])}, &[{cols}]);')
     pages = ui_pages(graph, model)
+    headers = "".join(f"{k}: {v}\\r\\n" for k,v in response_headers(pages).items())
     page_routes = []
     for route, _name, html_text in pages:
         page_routes.append(
@@ -846,12 +877,15 @@ def _main_rs(graph: Graph, model: dict) -> str:
         "<!doctype html><title>Aksir</title><p>No UI node.</p>\n"
     return f"""// Generated by Aksir from graph {graph.hash} - do not edit.
 // Build: rustc -O -C strip=symbols main.rs -l sqlite3 -o app
-{_RUNTIME.replace("__HASH__", graph.hash)}{RUST_JSON_RUNTIME}{_auth_runtime_rs(graph)}{_PORT_RUNTIME if any(port_for(graph, a) for a in graph.by_kind("api")) else ""}
+{_RUNTIME.replace("__HASH__", graph.hash).replace("__HEADERS__", headers)}{RUST_JSON_RUNTIME}{_auth_runtime_rs(graph)}{_PORT_RUNTIME if any(port_for(graph, a) for a in graph.by_kind("api")) else ""}
 fn main() {{
+    assert!(std::env::var_os("AKSIR_USERS_FILE").is_none(), "Private mode requires target ts");
     let db_path = std::env::var("AKSIR_DB").unwrap_or_else(|_| "aksir.db".into());
     let c = CString::new(db_path).unwrap_or_default();
     unsafe {{ sqlite3_open(c.as_ptr(), &mut DB); }}
+    exec("BEGIN IMMEDIATE");
     {"".join(migrations)}
+    exec("COMMIT");
     let port: u16 = std::env::var("PORT").ok()
         .and_then(|p| p.parse().ok()).unwrap_or(8787);
     let listener = TcpListener::bind(("0.0.0.0", port)).unwrap();

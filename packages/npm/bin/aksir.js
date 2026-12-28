@@ -7,27 +7,33 @@ const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
 const pythonDir = path.join(__dirname, "..", "python");
-const env = Object.assign({}, process.env, {
-  PYTHONPATH: process.env.PYTHONPATH
-    ? pythonDir + path.delimiter + process.env.PYTHONPATH
-    : pythonDir,
-});
+// On Windows python3 may be a Store alias. Probe interpreters separately
+// so a failed build or patch is never retried with a different interpreter.
+const candidates = process.platform === "win32"
+  ? [["python"], ["py", "-3"], ["python3"]]
+  : [["python3"], ["python"]];
+const launch = [
+  "import os, runpy, sys",
+  "sys.path.insert(0, sys.argv.pop(1))",
+  "os.chdir(sys.argv.pop(1))",
+  "runpy.run_module('aksir', run_name='__main__', alter_sys=True)",
+].join("; ");
 
-for (const candidate of ["python3", "python"]) {
-  const result = spawnSync(candidate, ["-m", "aksir", ...process.argv.slice(2)], {
-    stdio: "inherit",
-    env,
-  });
-  if (result.error && result.error.code === "ENOENT") continue;
-  if (result.error) {
-    console.error(`aksir: failed to run ${candidate}: ${result.error.message}`);
-    process.exit(2);
-  }
-  process.exit(result.status === null ? 2 : result.status);
+for (const [candidate, ...flags] of candidates) {
+  // Only use the bundled compiler and standard library. Ignore project
+  // imports, PYTHONPATH and user site hooks, preserving relative file paths.
+  const args = [...flags, "-I", "-S", "-X", "utf8", "-c"];
+  const probe = spawnSync(candidate, [
+    ...args, "import sys; sys.exit(sys.version_info < (3, 10))",
+  ], { cwd: __dirname, stdio: "ignore", timeout: 5000 });
+  if (probe.status !== 0) continue;
+
+  const result = spawnSync(candidate, [
+    ...args, launch, pythonDir, process.cwd(), ...process.argv.slice(2),
+  ], { cwd: __dirname, stdio: "inherit" });
+  if (result.error) console.error("aksir:", result.error.message);
+  process.exit(result.status ?? 2);
 }
 
-console.error(
-  "aksir: Python 3.10+ is required but neither `python3` nor `python` was found on PATH.\n" +
-    "Install Python from https://www.python.org/downloads/ and try again."
-);
+console.error("aksir: Python 3.10+ is required on PATH. See https://www.python.org/downloads/");
 process.exit(2);

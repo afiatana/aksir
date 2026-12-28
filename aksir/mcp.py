@@ -29,9 +29,9 @@ from .codegen import build as codegen_build
 from .codegen_rust import build_rust
 from .codegen_wasm import build_wasm
 from .explain import (explain_graph, explain_node, read_provenance,
-                      record_patch, similar_ids)
+                      patch_impact, save_patch, similar_ids)
 from .parser import ParseError, parse
-from .patch import PatchError, apply_patch, serialize
+from .patch import PatchError, apply_patch
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -268,18 +268,19 @@ def _tool_patch(args: dict):
         new = apply_patch(graph, patch)
     except (PatchError, ParseError, KeyError, TypeError,
             AttributeError) as exc:
-        return {"ok": False, "error": f"patch rejected: {exc}",
-                "base": graph.hash}, None, True
+        from .patch import rejection
+        return {**rejection(exc), "base": graph.hash}, None, True
     result = {"ok": True, "base": graph.hash,
               "graph_hash": new.hash, "path": path, "out": out,
-              "dry_run": dry_run,
+              "dry_run": dry_run, "impact": patch_impact(graph, new),
               "provenance": patch.get("provenance")}
     if dry_run:
         return result, None, False
     try:
-        pathlib.Path(out).write_text(serialize(new), encoding="utf-8")
-        record_patch(out, graph.hash, new.hash, patch,
-                     prior_entries=read_provenance(path))
+        save_patch(path, out, graph, new, patch)
+    except (PatchError, ParseError) as exc:
+        from .patch import rejection
+        return {**rejection(exc), "base": graph.hash}, None, True
     except OSError as exc:
         return {"ok": False, "error": str(exc),
                 "graph_hash": new.hash}, None, True
@@ -325,7 +326,9 @@ def _tool_build(args: dict):
     try:
         files = builder(graph, out)
     except (OSError, ValueError) as exc:
-        return {"ok": False, "error": str(exc)}, None, True
+        return {"ok": False, "error": str(exc),
+                "diagnostics": [getattr(exc, "diagnostic", {"code": "AKS-BUILD-001",
+                                                             "message": str(exc)})]}, None, True
     return {"ok": True, "graph_hash": graph.hash, "out": out,
             "target": target, "files": files}, None, False
 

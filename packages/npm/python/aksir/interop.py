@@ -15,18 +15,37 @@ import json
 import pathlib
 import re
 
-from .parser import Graph
+from . import __version__
+from .operations import required_fields, write_fields
+from .parser import Graph, Node
 
 _JSON_TYPES = {"uuid": "string", "str": "string", "money": "number",
                "int": "integer", "float": "number", "decimal": "number",
                "bool": "boolean", "time": "string", "bytes": "string"}
-_TS_TYPES = {"uuid": "string", "str": "string", "money": "number",
-             "int": "number", "float": "number", "decimal": "number",
-             "bool": "boolean", "time": "string", "bytes": "string"}
+_PAGINATION = {
+    "q": {"type": "string", "maxLength": 100},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
+    "offset": {"type": "integer", "minimum": 0, "default": 0},
+}
+_ID = {"type": "string", "format": "uuid"}
 
 
-def _base(t: str) -> str:
-    return re.sub(r"\(.*\)", "", t).strip("[]?")
+def _field_schema(raw: str) -> dict:
+    t = raw.removesuffix("?")
+    schema: dict = {"type": _JSON_TYPES.get(t, "string")}
+    if t.startswith("["):
+        schema = {"type": "array", "items": _field_schema(t[1:-1])}
+    elif t.startswith("enum("):
+        schema["enum"] = t[5:-1].split("|")
+    elif bounds := re.fullmatch(r"str\((\d+)\.\.(\d+)\)", t):
+        schema.update(minLength=int(bounds[1]), maxLength=int(bounds[2]))
+    elif t in ("uuid", "time", "bytes"):
+        schema["minLength"] = 1
+    if raw.endswith("?"):
+        schema["type"] = [schema["type"], "null"]
+        if "enum" in schema:
+            schema["enum"].append(None)
+    return schema
 
 
 def _public_fields(entity) -> dict:
@@ -34,28 +53,54 @@ def _public_fields(entity) -> dict:
             if v["label"] not in ("secret", "pii")}
 
 
-def _schema(entity) -> dict:
-    props = {}
-    for fname, spec in _public_fields(entity).items():
-        props[fname] = {"type": _JSON_TYPES.get(_base(spec["type"]), "string")}
-        m = re.match(r"str\((\d+)\.\.(\d+)\)", spec["type"])
-        if m:
-            props[fname]["minLength"] = int(m.group(1))
-            props[fname]["maxLength"] = int(m.group(2))
+def _object(props: dict, required=None) -> dict:
     return {"type": "object", "properties": props,
-            "required": list(props)}
+            "required": list(props) if required is None else required}
 
 
-def _ref(type_name: str | None, entities: dict) -> dict | None:
-    if not type_name:
+def _schema(entity: Node, method: str | None = None) -> dict:
+    """A method selects a public write body. Otherwise project a full record."""
+    fields = write_fields(entity) if method else _public_fields(entity)
+    props = {name: _field_schema(spec["type"]) for name, spec in fields.items()}
+    if not method:
+        if "id" in fields and fields["id"]["type"] == "uuid":
+            props["id"] = _ID
+        return _object(props, [k for k, f in fields.items() if not f["type"].endswith("?")])
+    partial = method == "PATCH"
+    schema = _object(props, [] if partial else required_fields(entity))
+    schema["additionalProperties"] = False
+    if partial:
+        schema["minProperties"] = 1
+    return schema
+
+
+def _body(node: Node, entities: dict) -> dict | None:
+    name = (node.props.get("input") or "").strip("[]?")
+    if name not in entities:
         return None
+    method = node.props["method"] if node.kind == "api" else None
+    return _schema(entities[name], method)
+
+
+def _output(api: Node, entities: dict, *, inline: bool = False) -> dict | None:
+    if api.props["method"] == "DELETE":
+        return _object({"deleted": {"type": "boolean", "const": True}})
+    type_name = api.props.get("output") or ""
     name = type_name.strip("[]?")
     if name not in entities:
         return None
-    schema = {"$ref": f"#/components/schemas/{name}"}
+    schema = (_schema(entities[name]) if inline else
+              {"$ref": f"#/components/schemas/{name}"})
     if type_name.startswith("["):
-        return {"type": "array", "items": schema}
+        return _object({"data": {"type": "array", "items": schema},
+                        "total": {"type": "integer"},
+                        "limit": {"type": "integer"},
+                        "offset": {"type": "integer"}})
     return schema
+
+
+def _content(schema: dict) -> dict:
+    return {"application/json": {"schema": schema}}
 
 
 def openapi(graph: Graph) -> dict:
@@ -86,54 +131,35 @@ def openapi(graph: Graph) -> dict:
         params = []
         if "{id}" in api.props["path"]:
             params.append({"name": "id", "in": "path", "required": True,
-                           "schema": {"type": "string", "format": "uuid"}})
+                           "schema": _ID})
         if api.props["method"] == "GET" and "{id}" not in api.props["path"] \
                 and (api.props.get("output") or "").startswith("["):
-            params += [
-                {"name": "limit", "in": "query", "required": False,
-                 "schema": {"type": "integer", "minimum": 1,
-                            "maximum": 500, "default": 50},
-                 "description": "page size, clamped to 500"},
-                {"name": "offset", "in": "query", "required": False,
-                 "schema": {"type": "integer", "minimum": 0,
-                            "default": 0}}]
+            params.extend({"name": k, "in": "query", "required": False, "schema": v}
+                          for k, v in _PAGINATION.items())
         if params:
             op["parameters"] = params
-        body = _ref(api.props.get("input"), entities)
+        body = _body(api, entities)
         if body:
-            op["requestBody"] = {"required": True, "content": {
-                "application/json": {"schema": body}}}
-        out = _ref(api.props.get("output"), entities)
-        if api.props["method"] == "GET" and out and \
-                (api.props.get("output") or "").startswith("["):
-            out = {"type": "object", "properties": {
-                "data": out,
-                "total": {"type": "integer"},
-                "limit": {"type": "integer"},
-                "offset": {"type": "integer"}},
-                "required": ["data", "total", "limit", "offset"]}
-        if api.props["method"] == "DELETE":
-            out = {"type": "object", "properties": {
-                "deleted": {"type": "boolean"}},
-                "required": ["deleted"]}
+            op["requestBody"] = {"required": True, "content": _content(body)}
+        out = _output(api, entities)
         code = "201" if api.props["method"] == "POST" else "200"
         op["responses"] = {code: {"description": "ok", **(
-            {"content": {"application/json": {"schema": out}}} if out else {})}}
+            {"content": _content(out)} if out else {})}}
+        errors = {"422": "invalid id, pagination or body", "500": "internal error"}
         if "{id}" in api.props["path"]:
-            op["responses"]["404"] = {"description": "no such id"}
-            op["responses"]["422"] = {"description": "invalid id or body"}
-        if "x-aksir-fn" in op:
-            op["responses"]["502"] = {
-                "description": "custom fn failed, timed out, or "
-                               "returned invalid output"}
+            errors["404"] = "no such id"
+        if body:
+            errors.update({"400": "invalid JSON", "413": "request body too large"})
+        if api.props.get("uses"):
+            errors["502"] = "port or custom function failed"
         if api.props.get("auth"):
-            op["responses"]["401"] = {"description": "missing or invalid "
-                                      "bearer token"}
-            op["responses"]["403"] = {"description": "token role not "
-                                      "allowed on this api"}
-            op["responses"]["503"] = {"description": "auth declared but "
-                                      "role token env not configured "
-                                      "(fail closed)"}
+            errors.update({"401": "missing or invalid bearer token",
+                           "403": "token role not allowed on this api",
+                           "503": "role token not configured"})
+        for status, description in errors.items():
+            op["responses"][status] = {
+                "description": description,
+                "content": _content(_object({"error": {"type": "string"}}))}
         paths.setdefault(api.props["path"], {})[api.props["method"].lower()] = op
     components: dict = {"schemas": {name: _schema(ent)
                                     for name, ent in entities.items()}}
@@ -143,7 +169,7 @@ def openapi(graph: Graph) -> dict:
             "description": "Role token from env AKSIR_TOKEN_<ROLE> on the "
                            "server; roles per operation in x-aksir-auth"}}
     return {"openapi": "3.1.0",
-            "info": {"title": app.name, "version": "0.3.0",
+            "info": {"title": app.name, "version": __version__,
                      "x-aksir-graph": graph.hash},
             "paths": paths,
             "components": components}
@@ -154,23 +180,16 @@ def mcp_tools(graph: Graph) -> dict:
     tools = []
     for node in graph.by_kind("api") + graph.by_kind("port") \
             + graph.by_kind("fn"):
-        ref = (node.props.get("input") or "").strip("[]?")
-        schema = (_schema(entities[ref]) if ref in entities
-                  else {"type": "object", "properties": {}})
+        body = _body(node, entities)
+        schema = body or _object({})
+        output = _output(node, entities, inline=True) if node.kind == "api" else None
         if node.kind == "api" and "{id}" in node.props.get("path", ""):
-            schema = {"type": "object",
-                      "properties": {"id": {"type": "string",
-                                            "format": "uuid"},
-                                     **schema.get("properties", {})},
-                      "required": ["id"]}
+            schema = _object({"id": _ID, **({"body": body} if body else {})})
         if node.kind == "api" and node.props.get("method") == "GET" \
                 and "{id}" not in node.props.get("path", "") \
                 and (node.props.get("output") or "").startswith("["):
-            schema = {"type": "object", "properties": {
-                "limit": {"type": "integer", "minimum": 1,
-                          "maximum": 500, "default": 50},
-                "offset": {"type": "integer", "minimum": 0,
-                           "default": 0}}}
+            schema = _object(_PAGINATION, [])
+        schema["additionalProperties"] = False
         if node.kind == "fn":
             description = (f"custom logic {node.props['module']}"
                            f"#{node.props['export']} ({node.id}, "
@@ -198,6 +217,7 @@ def mcp_tools(graph: Graph) -> dict:
             "name": node.name,
             "description": description,
             "inputSchema": schema,
+            **({"outputSchema": output} if output else {}),
             "x-aksir-node": node.id,
             "x-aksir-cap": node.props.get("cap", []),
             "x-aksir-budget": node.props.get("budget", {}),
@@ -208,68 +228,115 @@ def mcp_tools(graph: Graph) -> dict:
     return {"tools": tools, "x-aksir-graph": graph.hash}
 
 
+def _ts_type(schema: dict) -> str:
+    if "enum" in schema:
+        return " | ".join(map(json.dumps, schema["enum"]))
+    t = schema["type"]
+    if isinstance(t, list):
+        return _ts_type({**schema, "type": t[0]}) + " | null"
+    if t == "array":
+        return _ts_type(schema["items"]) + "[]"
+    return "number" if t == "integer" else t
+
+
+_CLIENT = r"""
+export interface AksirOptions {
+  baseUrl?: string;
+  fetch?: typeof globalThis.fetch;
+  token?: string;
+  getToken?: () => string | undefined | Promise<string | undefined>;
+  limit?: number;
+  offset?: number;
+  q?: string;
+}
+export interface Page<T> { data: T[]; total: number; limit: number; offset: number }
+export type AksirWrite<T> = Omit<T, "id"> & {id?: never};
+type AtLeastOne<T> = {
+  [K in keyof T]-?: Required<Pick<T, K>> & Partial<T>
+}[keyof T];
+export type AksirPatch<T> = AtLeastOne<Omit<T, "id">> & {id?: never};
+
+export class AksirError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "AksirError";
+    this.status = status;
+  }
+}
+
+async function aksirRequest<T>(path: string, method: string, input: unknown,
+                               opts: AksirOptions = {}, external = false): Promise<T> {
+  const headers: Record<string, string> = {};
+  let url = path;
+  if (!external) {
+    const env = (globalThis as {process?: {env?: Record<string, string>}}).process?.env;
+    const base = opts.baseUrl ?? env?.AKSIR_BASE ?? globalThis.location?.origin ?? "http://localhost:8787";
+    url = base.replace(/\/+$/, "") + path;
+    const token = opts.token ?? (opts.getToken ? await opts.getToken()
+      : opts.baseUrl === undefined ? env?.AKSIR_TOKEN : undefined);
+    if (token) headers.authorization = "Bearer " + token;
+  }
+  const init: RequestInit = {method, headers};
+  if (input !== undefined) {
+    headers["content-type"] = "application/json";
+    init.body = JSON.stringify(input);
+  }
+  const response = await (opts.fetch ?? globalThis.fetch)(url, init);
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new AksirError(response.status, typeof problem?.error === "string"
+      ? problem.error : "HTTP " + response.status);
+  }
+  return response.json() as Promise<T>;
+}
+"""
+
+
 def client_ts(graph: Graph) -> str:
     entities = {n.name: n for n in graph.by_kind("entity")}
     lines = [f"// Generated by Aksir from graph {graph.hash} - do not edit."]
     for name, ent in entities.items():
-        fields = "; ".join(
-            f"{json.dumps(f)}: {_TS_TYPES.get(_base(s['type']), 'string')}"
-            for f, s in _public_fields(ent).items())
-        lines.append(f"export interface {name} {{ {fields} }}")
-    lines.append('const base = process.env.AKSIR_BASE ?? "http://localhost:8787";')
-    lines.append("export interface AksirOptions { token?: string; "
-                 "limit?: number; offset?: number }")
-    lines.append("export interface Page<T> { data: T[]; total: number; "
-                 "limit: number; offset: number }")
+        schema = _schema(ent)
+        fields = []
+        for key, prop in schema["properties"].items():
+            optional = "" if key in schema["required"] else "?"
+            fields.append(f"{json.dumps(key)}{optional}: {_ts_type(prop)}")
+        lines.append(f"export interface {name} {{ {'; '.join(fields)} }}")
+    lines.append(_CLIENT)
     for node in graph.by_kind("api") + graph.by_kind("port"):
-        url = (node.props.get("path") if node.kind == "api"
-               else node.props.get("url"))
+        external = node.kind == "port"
+        url = node.props["url" if external else "path"]
+        method = node.props["method"]
         inp = (node.props.get("input") or "").strip("[]?")
-        out = (node.props.get("output") or "").strip("[]?")
+        out = (node.props.get("output") or "").strip("[]?") or "unknown"
         is_list = (node.props.get("output") or "").startswith("[")
-        if node.kind == "api" and node.props["method"] == "DELETE":
-            out_ts = "{ deleted: boolean }"
-        elif is_list:
-            out_ts = f"Page<{out}>"
-        else:
-            out_ts = out or "unknown"
         args = []
-        if node.kind == "api" and "{id}" in url:
+        url_expr = json.dumps(url)
+        if not external and "{id}" in url:
             args.append("id: string")
+            before, after = url.split("{id}")
+            url_expr = f"{json.dumps(before)} + encodeURIComponent(id) + {json.dumps(after)}"
+        if not external and method == "DELETE":
+            out = "{ deleted: true }"
+        elif is_list:
+            out = f"{out}[]" if external else f"Page<{out}>"
+            if not external:
+                url_expr += (' + "?limit=" + (opts?.limit ?? 50) + "&offset=" + (opts?.offset ?? 0)'
+                             ' + (opts?.q ? "&q=" + encodeURIComponent(opts.q) : "")')
+        body = "undefined"
         if inp in entities:
-            args.append(f"input: {inp}")
-        if node.kind == "api":
-            args.append("opts?: AksirOptions")
-        url_expr = (f"base + {json.dumps(url)}" if node.kind == "api"
-                    else json.dumps(url))
-        if node.kind == "api" and "{id}" in url:
-            url_expr = (f"base + {json.dumps(url.split('{id}')[0])} + "
-                        f"encodeURIComponent(id) + "
-                        f"{json.dumps(url.split('{id}')[1])}")
-        if node.kind == "api" and is_list and node.props["method"] == "GET":
-            url_expr = (f"({url_expr}) + \"?limit=\" + "
-                        f"(opts?.limit ?? 50) + \"&offset=\" + "
-                        f"(opts?.offset ?? 0)")
-        if node.kind == "api":
-            content_type = ('"content-type": "application/json", '
-                            if inp in entities else "")
-            headers = ('headers: { ' + content_type +
-                       '...((opts?.token ?? process.env.AKSIR_TOKEN) '
-                       '? { authorization: "Bearer " + '
-                       '(opts?.token ?? process.env.AKSIR_TOKEN) } : {}) }')
-            body = (", body: JSON.stringify(input), " if inp in entities
-                    else ", ") + headers
-        else:
-            body = (', body: JSON.stringify(input), '
-                    'headers: {"content-type": "application/json"}'
-                    if inp in entities else "")
+            input_type = inp
+            if not external:
+                kind = "AksirPatch" if method == "PATCH" else "AksirWrite"
+                input_type = f"{kind}<{inp}>"
+            args.append(f"input: {input_type}")
+            body = "input"
+        args.append('opts?: Pick<AksirOptions, "fetch">' if external else "opts?: AksirOptions")
         lines.append(
-            f"export async function {node.name}({', '.join(args)}): "
-            f"Promise<{out_ts}> {{\n"
-            f'  const r = await fetch({url_expr}, '
-            f'{{ method: {json.dumps(node.props["method"])}{body} }});\n'
-            f'  if (!r.ok) throw new Error({json.dumps(node.name + ": ")} + r.status);\n'
-            f"  return r.json() as Promise<{out_ts}>;\n}}")
+            f"export async function {node.name}({', '.join(args)}): Promise<{out}> {{\n"
+            f"  return aksirRequest({url_expr}, {json.dumps(method)}, {body}, "
+            f"opts{', true' if external else ''});\n}}")
     return "\n".join(lines) + "\n"
 
 

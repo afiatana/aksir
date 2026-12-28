@@ -7,9 +7,9 @@ language: agents patch one semantic graph, the compiler enforces capability,
 safety, and resource budgets, and codegen emits backend, frontend, and
 edge/robotics targets.
 
-> Status: alpha (0.1.0), design phase. Nothing here is production-ready yet.
+> Status: alpha (0.4.0), design phase. Nothing here is production-ready yet.
 > The reference compiler (full checker + TypeScript/Rust/WASM codegen) is the
-> Python package: `pip install aksir` or `npm install -g aksir`.
+> Python package: `pip install aksir` or `npm install -g @layardigital/aksir`.
 
 ## What this crate does
 

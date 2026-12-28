@@ -14,9 +14,10 @@ import shutil
 import socket
 import sqlite3
 import subprocess
-import tempfile
 import time
 import unittest
+
+from server_support import server_dir, stop_server
 import urllib.error
 import urllib.request
 
@@ -51,7 +52,8 @@ def request(port, method, path, raw=None):
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, resp.read().decode()
     except urllib.error.HTTPError as e:
-        return e.code, e.read().decode()
+        with e:
+            return e.code, e.read().decode()
 
 
 def wait_up(port, proc):
@@ -142,12 +144,43 @@ class TypeScriptHardeningTest(unittest.TestCase):
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(proc.kill)
+        self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port, proc
 
+    def test_legacy_id_index_and_headers(self):
+        with server_dir(self) as tmp:
+            db = pathlib.Path(tmp, "old.db")
+            with sqlite3.connect(db) as conn:
+                conn.execute('CREATE TABLE item(id TEXT, name TEXT)')
+            conn.close()
+            port, _ = self.run_server(tmp, db_name="old.db")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+                self.assertIn("sha256-",resp.headers.get("Content-Security-Policy",""))
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"),"nosniff")
+            with sqlite3.connect(db) as conn:
+                plan = conn.execute("EXPLAIN QUERY PLAN SELECT name FROM item WHERE id=?", ("x",)).fetchone()
+            conn.close()
+            self.assertIn("SEARCH",plan[-1])
+
+    def test_duplicate_id_migration_rolls_back(self):
+        with server_dir(self) as tmp:
+            db = pathlib.Path(tmp, "old.db")
+            with sqlite3.connect(db) as conn:
+                conn.execute('CREATE TABLE item(id TEXT)')
+                conn.executemany("INSERT INTO item VALUES(?)", [("x",), ("x",)])
+            conn.close()
+            build(parse(GRAPH),tmp)
+            result = subprocess.run(["node","server.ts"],cwd=tmp,timeout=4,
+                capture_output=True,env={**os.environ,"PORT":"0","AKSIR_DB":str(db)})
+            self.assertNotEqual(result.returncode,0)
+            with sqlite3.connect(db) as conn:
+                cols = conn.execute("pragma table_info(item)").fetchall()
+            conn.close()
+            self.assertEqual([c[1] for c in cols],["id"])
+
     def test_hostile_bodies_422_and_server_survives(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port, proc = self.run_server(tmp)
             for raw in (b"null", b"[1,2]", b'"text"', b"42",
                         b'{"name":"x","active":{},"price":1}',
@@ -170,18 +203,21 @@ class TypeScriptHardeningTest(unittest.TestCase):
             self.assertIsNone(proc.poll())
 
     def test_body_size_limit_413(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port, proc = self.run_server(tmp)
             big = json.dumps({"name": "x" * 1_100_000, "active": True,
                               "price": 1}).encode()
-            code, _ = request(port, "POST", "/items", big)
-            self.assertEqual(code, 413)
-            code, _ = request(port, "GET", "/items")
+            for _ in range(5):
+                code, response = request(port, "POST", "/items", big)
+                self.assertEqual(code, 413)
+                self.assertEqual(json.loads(response)["error"], "request body too large")
+            code, page = request(port, "GET", "/items")
             self.assertEqual(code, 200)
+            self.assertEqual(json.loads(page)["total"], 0)
             self.assertIsNone(proc.poll())
 
     def test_two_ui_pages_both_served_and_no_innerhtml(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             port, _proc = self.run_server(tmp)
             code1, page1 = request(port, "GET", "/items-ui")
             code2, page2 = request(port, "GET", "/second")
@@ -195,7 +231,7 @@ class TypeScriptHardeningTest(unittest.TestCase):
             self.assertNotIn("innerHTML", server)
 
     def test_additive_migration_old_database(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             db = pathlib.Path(tmp) / "old.db"
             conn = sqlite3.connect(db)
             conn.execute('CREATE TABLE "item"("id" TEXT, "name" TEXT)')
@@ -215,11 +251,12 @@ class TypeScriptHardeningTest(unittest.TestCase):
             self.assertEqual(code, 201)
 
 
-@unittest.skipUnless(pathlib.Path(RUSTC).exists(), "rustc required")
+@unittest.skipUnless(pathlib.Path(RUSTC).exists() and pathlib.Path("/lib/x86_64-linux-gnu/libsqlite3.so.0").exists(),
+                     "requires rustc and the Linux x86-64 SQLite linker target")
 class RustHardeningTest(unittest.TestCase):
     def test_rust_target_hostile_bodies_migration_pages(self):
         from aksir.codegen_rust import build_rust
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_rust(parse(GRAPH), tmp)
             subprocess.run(
                 [RUSTC, "-O", "main.rs",
@@ -237,7 +274,7 @@ class RustHardeningTest(unittest.TestCase):
             proc = subprocess.Popen(
                 ["./app"], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             for raw in (b"null",
                         b'{"name":"x","active":{},"price":1}',
@@ -271,7 +308,7 @@ class RustHardeningTest(unittest.TestCase):
 class WasmHardeningTest(unittest.TestCase):
     def test_wasm_target_hostile_bodies_and_pages(self):
         from aksir.codegen_wasm import build_wasm
-        with tempfile.TemporaryDirectory() as tmp:
+        with server_dir(self) as tmp:
             build_wasm(parse(GRAPH), tmp)
             proc_build = subprocess.run(
                 [RUSTC, "--target", "wasm32-unknown-unknown", "-O",
@@ -286,7 +323,7 @@ class WasmHardeningTest(unittest.TestCase):
             proc = subprocess.Popen(
                 ["node", "host.mjs"], cwd=tmp, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(proc.kill)
+            self.addCleanup(stop_server, proc)
             wait_up(port, proc)
             for raw in (b"null",
                         b'{"name":"x","active":{},"price":1}',

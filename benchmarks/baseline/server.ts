@@ -10,7 +10,7 @@ interface Product { id: string; name: string; price: number; cost?: number }
 
 const db = new DatabaseSync(process.env.AKSIR_DB ?? "baseline.db");
 db.exec(`CREATE TABLE IF NOT EXISTS product
-         (id TEXT, name TEXT, price REAL, cost REAL)`);
+         (id TEXT PRIMARY KEY NOT NULL, name TEXT, price REAL, cost REAL)`);
 
 function toPublic(p: Product) {
   return { id: p.id, name: p.name, price: p.price };
@@ -29,8 +29,19 @@ const server = createServer((req, res) => {
   }
   if (url.pathname !== "/products") return send(404, { error: "not found" });
   if (req.method === "GET") {
-    const rows = db.prepare("SELECT * FROM product").all() as unknown as Product[];
-    return send(200, rows.map(toPublic));
+    const q = url.searchParams.get("q") ?? "";
+    const rawLimit = url.searchParams.get("limit") ?? "50";
+    const rawOffset = url.searchParams.get("offset") ?? "0";
+    if (![rawLimit, rawOffset].every(x => /^\d+$/.test(x)) || +rawLimit < 1 ||
+        !Number.isSafeInteger(+rawOffset) || [...q].length > 100 || q.includes("\0"))
+      return send(422, { error: "invalid list parameters" });
+    const limit = Math.min(+rawLimit, 500), offset = +rawOffset;
+    const where = q ? " WHERE instr(lower(name),lower(?))>0" : "";
+    const args = q ? [q] : [];
+    const total = db.prepare("SELECT COUNT(*) AS n FROM product" + where).get(...args)?.n;
+    const data = db.prepare("SELECT id,name,price FROM product" + where +
+      " ORDER BY rowid LIMIT ? OFFSET ?").all(...args,limit,offset);
+    return send(200, {data,total,limit,offset});
   }
   if (req.method === "POST") {
     let raw = "";

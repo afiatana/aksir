@@ -1,4 +1,26 @@
-# Benchmark results — first test
+# Development snapshot
+
+The current runner verifies the list envelope, search and pagination before
+timing GETs. One local WSL Ubuntu run using Node 24.14, 10,000 products,
+20 warm-up requests and 100 samples produced the following observations.
+
+| Metric | Generated shop | Hand-written baseline |
+|---|---:|---:|
+| Post-warm-up RSS | 87.5 MiB | 81.2 MiB |
+| GET median | 1.83 ms | 1.71 ms |
+| GET p95 | 2.98 ms | 2.65 ms |
+| Combined server.ts and index.html | 22,945 bytes | 4,412 bytes |
+
+Loading index.html from disk once at startup removed a second copy of the
+page from the generated server. This reduced the two files together from
+41,576 bytes in an earlier development build to 22,945 bytes. Ship them
+together. The baseline has fewer features. Latencies varied between runs.
+There is no demonstrated latency or model token saving from this change.
+
+The following historical results use an older runner and application.
+Run the current benchmark with python3 benchmarks/run.py on Linux.
+
+# Historical benchmark results — first test
 
 Run: 27 December 2026, Linux VM, Node 24, `python3 benchmarks/run.py`.
 Same shop app both sides; generated artifact vs hand-written baseline in

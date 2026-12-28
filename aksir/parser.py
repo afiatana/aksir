@@ -650,7 +650,7 @@ def parse(source: str) -> Graph:
             elif kind == "ui":
                 m = re.fullmatch(
                     rf"ui\s+({IDENT})\s+(\S+)\s+list\s+({IDENT})"
-                    rf"(?:\s+form\s+({IDENT}))?", head)
+                    rf"(?:\s+via\s+({IDENT}))?(?:\s+form\s+({IDENT}))?", head)
                 if not m:
                     raise ParseError(lineno, f"malformed ui: {line}")
                 _check_name(m.group(1), "ui", lineno)
@@ -659,7 +659,8 @@ def parse(source: str) -> Graph:
                              if "fields" in blocks else [])
                 graph.add(Node(f"ui.{m.group(1)}", "ui", m.group(1), {
                     "path": m.group(2), "entity": m.group(3),
-                    "form_api": m.group(4), "fields": ui_fields,
+                    **({"list_api": m.group(4)} if m.group(4) else {}),
+                    "form_api": m.group(5), "fields": ui_fields,
                     "cap": caps, "budget": budget}), lineno)
             elif kind in ("sensor", "actuator"):
                 m = re.fullmatch(rf"(?:sensor|actuator)\s+({IDENT})\s+"

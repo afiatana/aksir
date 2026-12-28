@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import pathlib
 import sys
 
 from .checker import budget_report, check
@@ -12,9 +11,9 @@ from .codegen import build as codegen_build
 from .codegen_rust import build_rust
 from .codegen_wasm import build_wasm
 from .parser import ParseError, parse
-from .patch import PatchError, apply_patch, serialize
+from .patch import rejection, PatchError, apply_patch
 from .explain import (explain_graph, explain_node, read_provenance,
-                      record_patch, similar_ids)
+                      patch_impact, save_patch, similar_ids)
 from .simulate import simulate
 
 
@@ -24,20 +23,33 @@ def _load(path: str):
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["quantum"]:
+        from .quantum import main as quantum_main
+        return quantum_main(argv[1:])
+    if argv[:1] == ["guard"]:
+        from .guard import main as guard_main
+        return guard_main(argv[1:])
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("quantum", help="simulate a bounded circuit or emit QASM")
+    sub.add_parser("guard", help="check artifact integrity or run ClamAV")
     sub.add_parser("mcp", help="stdio MCP server (JSON-RPC, tools: "
                    "llms/check/budget/patch/explain/build)")
     for name in ("check", "budget", "build", "patch", "simulate", "explain"):
         p = sub.add_parser(name)
         p.add_argument("file")
         p.add_argument("--json", action="store_true")
+        if name == "simulate":
+            p.add_argument("--missing-at", type=int, help="simulate a sensor dropout at this step")
+            p.add_argument("--steps", type=int, default=200)
         if name == "build":
             p.add_argument("--out", default="dist")
             p.add_argument("--target", default="ts", choices=["ts", "rust", "wasm"])
         if name == "patch":
             p.add_argument("patch_file")
-            p.add_argument("--out", required=True)
+            p.add_argument("--out")
+            p.add_argument("--dry-run", action="store_true")
         if name == "explain":
             p.add_argument("node", nargs="?")
     args = ap.parse_args(argv)
@@ -71,17 +83,19 @@ def main(argv: list[str] | None = None) -> int:
             with open(args.patch_file, encoding="utf-8") as fh:
                 patch = json.load(fh)
             new = apply_patch(graph, patch)
-        except (OSError, ValueError, PatchError, ParseError) as exc:
-            print(json.dumps({"ok": False, "error": str(exc)}, indent=2)
+            if not args.dry_run:
+                if not args.out:
+                    raise PatchError("specify --out or --dry-run")
+                save_patch(args.file, args.out, graph, new, patch)
+        except (OSError, ValueError, PatchError, ParseError, KeyError, AttributeError, TypeError) as exc:
+            print(json.dumps(rejection(exc), indent=2)
                   if args.json else f"patch rejected: {exc}")
             return 1
-        pathlib.Path(args.out).write_text(serialize(new), encoding="utf-8")
-        record_patch(args.out, graph.hash, new.hash, patch,
-                     prior_entries=read_provenance(args.file))
-        print(json.dumps({"ok": True, "base": graph.hash,
-                          "graph_hash": new.hash, "out": args.out,
-                          "provenance": patch["provenance"]}, indent=2)
-              if args.json else f"patched -> {args.out} ({new.hash[:19]}...)")
+        result = {"ok": True, "base": graph.hash, "graph_hash": new.hash,
+                  "out": args.out, "dry_run": args.dry_run, "impact": patch_impact(graph, new),
+                  "provenance": patch["provenance"]}
+        print(json.dumps(result, indent=2) if args.json or args.dry_run else
+              f"patched -> {args.out} ({new.hash[:19]}...)")
         return 0
 
     if args.cmd == "explain":
@@ -151,7 +165,10 @@ def main(argv: list[str] | None = None) -> int:
                   if args.json else "simulation refused: checker "
                   "diagnostics must be fixed first")
             return 1
-        result = simulate(graph)
+        result = simulate(graph, steps=args.steps, missing_at=args.missing_at)
+        if "error" in result:
+            print(json.dumps(result) if args.json else result["error"])
+            return 1
         print(json.dumps(result, indent=2) if args.json else
               f"{result['loop']}: ok={result['ok']} "
               f"violations={result['violations']} "
@@ -180,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                     "message": str(exc), "rule": str(exc),
                     "hint": "fn nodes build only on --target ts",
                     "repair": "fn nodes build only on --target ts"}
+            diag = getattr(exc, "diagnostic", diag)
             print(json.dumps({"ok": False, "diagnostics": [diag]},
                              indent=2)
                   if args.json else f"build refused: {exc}")

@@ -7,7 +7,9 @@ machine-readable diagnostic is the product.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 
+from .operations import list_api, ui_actions, ui_route
 from .parser import (CAPABILITIES, Graph, Node, auth_roles_error,
                      fn_module_error, path_params)
 
@@ -43,6 +45,12 @@ def check(graph: Graph) -> list[dict]:
     # --- vocabulary / routes (defense in depth: parser rejects these
     # too, but a graph built programmatically must not slip through) ---
     for node in graph.nodes.values():
+        if app_caps and node.kind in ("ui", "sensor", "actuator", "control-loop"):
+            extra = set(node.props.get("cap", [])) - app_caps
+            if extra:
+                diags.append(_diag("AKS-CAP-002", node,
+                                   f"capabilities {sorted(extra)} exceed app grants",
+                                   "grant them on app or remove them here"))
         if "auth" in node.props:
             if node.kind != "api":
                 diags.append(_diag(
@@ -63,6 +71,14 @@ def check(graph: Graph) -> list[dict]:
                     f"unknown capability {cap!r}",
                     "valid capabilities are "
                     + ", ".join(sorted(CAPABILITIES))))
+    role_env = {}
+    for api in graph.by_kind("api"):
+        for role in api.props.get("auth", []):
+            key = role.upper().replace("-", "_")
+            if role_env.setdefault(key, role) != role:
+                diags.append(_diag("AKS-AUTH-002", api,
+                                   f"roles {role} and {role_env[key]} share AKSIR_TOKEN_{key}",
+                                   "choose distinct environment names for all roles"))
     seen_routes: dict[tuple[str, str], Node] = {}
     for api in graph.by_kind("api"):
         method, path = api.props["method"], api.props["path"]
@@ -92,21 +108,15 @@ def check(graph: Graph) -> list[dict]:
         out_ref = _entity_ref(out)
         if out_ref in entities or _entity_ref(inp) in entities:
             shape = None
-            if method == "GET" and params and (inp or not out
-                                               or out.startswith("[")):
-                shape = "GET single needs -> Entity and no input"
-            elif method == "GET" and not params and out                     and not out.startswith("["):
-                shape = "GET list needs -> [Entity] (single needs {id})"
-            elif method == "POST" and (
-                    _entity_ref(inp) not in entities
-                    or out_ref not in entities):
-                shape = "POST needs <- Entity -> Entity"
-            elif method in ("PUT", "PATCH") and (
-                    _entity_ref(inp) not in entities
-                    or out_ref != _entity_ref(inp)):
+            if method == "GET":
+                expected = out_ref if params else f"[{out_ref}]"
+                if inp or not out or out != expected:
+                    shape = "GET requires -> Entity with {id}, else -> [Entity], no input"
+            elif method in ("POST", "PUT", "PATCH") and (
+                    inp not in entities or out != inp):
                 shape = f"{method} needs <- Entity -> Entity (same entity)"
-            elif method == "DELETE" and inp:
-                shape = "DELETE takes no input body"
+            elif method == "DELETE" and (inp or out not in entities):
+                shape = "DELETE requires -> Entity and no input body"
             if shape:
                 diags.append(_diag("AKS-METHOD-002", api, shape,
                                    "match the CRUD shapes in llms.txt"))
@@ -120,14 +130,21 @@ def check(graph: Graph) -> list[dict]:
         seen_routes[route] = api
     seen_ui: dict[str, Node] = {}
     for ui in graph.by_kind("ui"):
-        if ui.props["path"] in seen_ui:
+        route = ui_route(graph, ui)
+        if route in seen_ui or ("GET", route) in seen_routes:
             diags.append(_diag(
                 "AKS-ROUTE-001", ui,
-                f"duplicate ui path {ui.props['path']} also declared "
-                f"by {seen_ui[ui.props['path']].id}",
+                f"conflicting effective ui path {route}",
                 "give each ui page a unique path"))
-        seen_ui[ui.props["path"]] = ui
+        seen_ui[route] = ui
+    stored = {_entity_ref(a.props.get("output")) for a in apis.values()}
     for ent in graph.by_kind("entity"):
+        if ent.name in stored:
+            identity = ent.props["fields"].get("id", {})
+            if identity.get("type") != "uuid" or identity.get("label") in ("secret", "pii"):
+                diags.append(_diag("AKS-STORAGE-001", ent,
+                                   "CRUD requires a public server-owned uuid id",
+                                   "declare id: uuid on this entity"))
         for fname, spec in ent.props["fields"].items():
             ref = spec["type"].rstrip("?")
             if ref[:1].isupper() and ref not in entities:
@@ -156,6 +173,17 @@ def check(graph: Graph) -> list[dict]:
                 "AKS-REF-001", ui,
                 f"form references unknown api {ui.props['form_api']}",
                 "declare the api or fix the form binding"))
+
+        elif ui.props.get("form_api"):
+            form = apis[ui.props["form_api"]]
+            if form.props["method"] != "POST" or form.props.get("input") != ui.props["entity"]:
+                diags.append(_diag("AKS-UI-002", ui,
+                                   "form must refer to a POST of the listed entity",
+                                   "bind a matching create api or remove form"))
+        if ui.props["entity"] in entities and not list_api(graph, ui):
+            diags.append(_diag("AKS-UI-001", ui,
+                               "list API missing or ambiguous",
+                               f"declare a GET -> [{ui.props['entity']}] and bind via <apiName>"))
 
     # --- capabilities ---------------------------------------------------
     for api in graph.by_kind("api"):
@@ -415,62 +443,62 @@ def check(graph: Graph) -> list[dict]:
                     f"safety max_speed {safety['max_speed']:g} exceeds "
                     f"actuator limit {limit['max']:g}",
                     "lower max_speed inside the actuator envelope"))
+            if limit and not limit["min"] <= 0 <= limit["max"]:
+                diags.append(_diag("AKS-SAFE-004", loop,
+                                   "actuator range excludes the stop command",
+                                   "include zero in the actuator limit"))
         period_ms = 1000.0 / loop.props["hz"] if loop.props["hz"] else 0
         loop_cpu = loop.props.get("budget", {}).get("cpu", {}).get("value")
         sensor = sensors.get(loop.props["reads"])
         sensor_cpu = (sensor.props.get("budget", {}).get("cpu", {})
                       .get("value", 0) if sensor else 0)
-        if loop_cpu is not None and loop_cpu + sensor_cpu > period_ms:
+        actuator_cpu = (actuator.props.get("budget", {}).get("cpu", {}).get("value", 0)
+                        if actuator else 0)
+        cost = (loop_cpu or 0) + sensor_cpu + actuator_cpu
+        if cost > period_ms:
             diags.append(_diag(
                 "AKS-BUDGET-002", loop,
-                f"cpu {loop_cpu + sensor_cpu:g}ms exceeds the "
+                f"cpu {cost:g}ms exceeds the "
                 f"{loop.props['hz']:g}hz period {period_ms:g}ms",
                 "lower the loop rate or cut per-loop cost",
-                path=[loop.id] + ([sensor.id] if sensor else [])))
+                path=[n.id for n in (sensor, loop, actuator) if n]))
 
     # --- budgets ----------------------------------------------------------
-    app_cpu = app_budget.get("cpu", {}).get("value")
-    if app_cpu is not None:
-        for api in graph.by_kind("api"):
-            cpu = api.props.get("budget", {}).get("cpu", {}).get("value")
-            if cpu is not None and cpu > app_cpu:
-                diags.append(_diag(
-                    "AKS-BUDGET-001", api,
-                    f"cpu {cpu:g}ms/req exceeds app bound {app_cpu:g}ms/req",
-                    "raise the app cpu bound or cut this api's cost "
-                    "(pagination, caching, narrower query)",
-                    path=[app.id, api.id]))
-        for api in graph.by_kind("api"):
-            used = ports.get(api.props.get("uses") or "") \
-                or fns.get(api.props.get("uses") or "")
-            if not used:
+    for path in _call_paths(graph):
+        for resource in ("cpu", "token"):
+            bound = app_budget.get(resource)
+            if not bound:
                 continue
-            api_cpu = api.props.get("budget", {}).get("cpu", {}).get("value", 0)
-            used_cpu = used.props.get("budget", {}).get("cpu", {}).get("value")
-            if used_cpu is not None and api_cpu + used_cpu > app_cpu:
-                diags.append(_diag(
-                    "AKS-BUDGET-001", api,
-                    f"cpu path {api_cpu + used_cpu:g}ms/req via "
-                    f"{used.kind} {used.name} exceeds app bound "
-                    f"{app_cpu:g}ms/req",
-                    "raise the app cpu bound or cut cost on this path",
-                    path=[api.id, used.id]))
-        # composed path: ui -> form/list api cpu sums along the call path
-        for ui in graph.by_kind("ui"):
-            ui_cpu = ui.props.get("budget", {}).get("cpu", {}).get("value", 0)
-            for api_name in filter(None, [ui.props.get("form_api")]):
-                api = apis.get(api_name)
-                if not api:
-                    continue
-                api_cpu = api.props.get("budget", {}).get("cpu", {}).get("value")
-                if api_cpu is not None and ui_cpu + api_cpu > app_cpu:
-                    diags.append(_diag(
-                        "AKS-BUDGET-001", ui,
-                        f"cpu path {ui_cpu + api_cpu:g}ms/req exceeds app "
-                        f"bound {app_cpu:g}ms/req",
-                        "raise the app cpu bound or cut cost on this path",
-                        path=[ui.id, api.id]))
+            values = [n.props.get("budget", {}).get(resource, {}).get("value")
+                      for n in path]
+            # Decimal arithmetic preserves boundaries such as 0.1 + 0.2.
+            costs = [Decimal(str(v or 0)) for v in values]
+            total = sum(costs)
+            ceiling = Decimal(str(bound["value"]))
+            if total <= ceiling or (path[0].kind == "ui" and sum(costs[1:]) > ceiling):
+                continue
+            units = bound["unit"]
+            diag = _diag("AKS-BUDGET-001", path[0],
+                         f"{resource} path {total:g}{units} exceeds app bound "
+                         f"{bound['value']:g}{units}",
+                         "reduce cost on this path or revise the app bound",
+                         path=[n.id for n in path])
+            diag["costs"] = dict(zip(diag["path"], values))
+            diags.append(diag)
     return diags
+
+
+def _call_paths(graph):
+    def chain(api):
+        name = api.props.get("uses")
+        callee = (graph.nodes.get(f"fn.{name}") or graph.nodes.get(f"port.{name}")) if name else None
+        return [api, callee] if callee else [api]
+
+    for api in graph.by_kind("api"):
+        yield chain(api)
+    for ui in graph.by_kind("ui"):
+        for _, api in ui_actions(graph, ui):
+            yield [ui, *chain(api)]
 
 
 def budget_report(graph: Graph) -> dict:
@@ -480,7 +508,10 @@ def budget_report(graph: Graph) -> dict:
         if node.props.get("budget"):
             nodes[node.id] = node.props["budget"]
     unknown = [n.id for n in graph.nodes.values()
-               if n.kind in ("api", "ui", "fn")
-               and not n.props.get("budget")]
+               if n.kind in ("api", "ui", "fn", "port")
+               and "cpu" not in n.props.get("budget", {})]
     return {"app": app.id, "app_budget": app.props.get("budget", {}),
+            "cpu_paths": [{"path": [n.id for n in path],
+                           "costs_ms": [n.props.get("budget", {}).get("cpu", {}).get("value")
+                                        for n in path]} for path in _call_paths(graph)],
             "node_budgets": nodes, "budget_unknown": unknown}
