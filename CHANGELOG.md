@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Both checkers reject public DELETE on entities with secret or pii columns
+  (AKS-AUTH-004). Add an auth block to the DELETE route before rebuilding.
+
 ## [0.5.0] - 2026-12-29
 
 - Generate joined parent reads and atomic nested creates for compatible

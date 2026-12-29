@@ -100,9 +100,20 @@ class ParserAuthTest(unittest.TestCase):
                 for label in ("secret", "pii"):
                     field = ", privateData: str " + label
                     self.assertEqual(check(graph(" auth { admin }", field)), [])
-                    if method != "DELETE":
-                        for access in ("", " public"):
-                            self.assertIn("AKS-AUTH-004", [d["code"] for d in check(graph(access, field))])
+                    for access in ("", " public"):
+                        self.assertIn("AKS-AUTH-004", [d["code"] for d in check(graph(access, field))])
+
+    def test_sensitive_delete_is_refused_before_codegen(self):
+        for label in ("secret", "pii"):
+            src = ("aksir 1\napp sample\nentity P { id: uuid, data: str " + label +
+                   " }\napi remove DELETE /p/{id} -> P public cap { db.write }\n")
+            with self.subTest(label=label), server_dir(self) as tmp:
+                graph = parse(src)
+                self.assertEqual([d["code"] for d in check(graph)], ["AKS-AUTH-004"])
+                with self.assertRaisesRegex(ValueError, "AKS-AUTH-004"):
+                    build(graph, tmp)
+                self.assertFalse(list(pathlib.Path(tmp).iterdir()))
+                self.assertEqual(check(parse(src.replace("public", "auth { admin }"))), [])
 
     def test_auth_accepted_and_round_trips(self):
         graph = parse(GRAPH)

@@ -383,7 +383,7 @@ pub fn check(graph: &Graph) -> Vec<Diagnostic> {
                 repair: "choose auth { admin } or explicit public for non-sensitive writes",
             });
         }
-        if !auth && matches!(method, "POST" | "PUT" | "PATCH")
+        if !auth && matches!(method, "POST" | "PUT" | "PATCH" | "DELETE")
             && head.windows(2).any(|pair| {
                 matches!(pair[0], "<-" | "->") &&
                 graph.nodes.get(&format!("entity.{}", pair[1])).is_some_and(|entity|
@@ -391,7 +391,7 @@ pub fn check(graph: &Graph) -> Vec<Diagnostic> {
             }) {
             diags.push(Diagnostic {
                 code: "AKS-AUTH-004", node: node.id.clone(),
-                rule: "sensitive API inputs require authentication".into(),
+                rule: "sensitive entity writes and deletes require authentication".into(),
                 repair: "require auth { admin } or use an entity without sensitive fields",
             });
         }
@@ -531,6 +531,18 @@ mod tests {
         assert!(check_api("<- Product -> Product auth { admin }").is_empty());
         assert!(check_api("<- Product -> Product auth { public }").is_empty());
         assert_eq!(check_api("<- Product -> Product public auth { admin }")[0].code, "AKS-AUTH-003");
+    }
+
+    #[test]
+    fn sensitive_delete_needs_auth() {
+        for label in ["secret", "pii"] {
+            let src = format!("aksir 1\napp shop\nentity P {{ id: uuid, data: str {label} }}\n\
+                               api remove DELETE /p/{{id}} -> P public cap {{ db.write }}\n");
+            let issues = check(&parse(&src).unwrap());
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0].code, "AKS-AUTH-004");
+            assert!(check(&parse(&src.replace("public", "auth { admin }")).unwrap()).is_empty());
+        }
     }
 
     #[test]

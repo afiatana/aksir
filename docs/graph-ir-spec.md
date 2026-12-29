@@ -330,8 +330,8 @@ caller - must stand alone. GET defaults to public. POST, PUT, PATCH and
 DELETE require exactly one access declaration. Use an auth block or the
 standalone keyword `public` after the optional uses clause and before cap.
 Missing write access or conflicting declarations produce AKS-AUTH-003.
-An API accepting secret or pii columns via POST, PUT or PATCH requires
-auth even if the generated UI omits those fields (AKS-AUTH-004).
+POST, PUT, PATCH and DELETE on an entity containing secret or pii columns
+require auth (AKS-AUTH-004). This includes DELETE even though it has no input body.
 The role `auth { public }` still requires a bearer credential.
 Auth is orthogonal to capabilities: `cap` says what the node may do,
 `auth` says who may call it. No new capability is required.

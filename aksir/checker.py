@@ -43,14 +43,14 @@ def write_access_errors(graph: Graph) -> list[dict]:
             errors.append(_diag("AKS-AUTH-003", api,
                                 f"{method} needs exactly one access declaration",
                                 "declare auth { admin } or explicitly use public for non-sensitive writes"))
-        if method not in ("POST", "PUT", "PATCH") or auth:
+        if method not in _WRITE_METHODS or auth:
             continue
         for ref in sorted({p.get("input") or "", p.get("output") or ""}):
             entity = graph.nodes.get(f"entity.{_entity_ref(ref)}")
             if entity and any(f["label"] in ("secret", "pii")
                               for f in entity.props["fields"].values()):
                 errors.append(_diag("AKS-AUTH-004", api,
-                                    f"{method} can write secret or pii fields of {entity.name}",
+                                    f"{method} affects {entity.name}, which contains secret or pii fields",
                                     "require auth { admin } or use an entity without sensitive fields"))
                 break
     return errors

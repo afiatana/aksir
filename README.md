@@ -78,7 +78,7 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
   enforced at runtime yet — there is no scheduler quota or deadline.
 - **Auth.** GET defaults to public. Every write must explicitly declare
   `auth { admin, editor }`, `auth { any }` or the standalone keyword `public`.
-  POST, PUT and PATCH accepting secret or pii fields require authentication.
+  POST, PUT, PATCH and DELETE on entities with secret or pii fields require authentication.
   SQLite PUT and PATCH preserve sensitive fields omitted by the caller.
   Generated servers check
   `Authorization: Bearer <token>` against env `AKSIR_TOKEN_<ROLE>` with
