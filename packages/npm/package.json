@@ -8,7 +8,7 @@
   },
   "description": "Describe your data once. Generate CRUD APIs and forms from one graph.",
   "engines": {
-    "node": ">=18"
+    "node": ">=24"
   },
   "files": [
     "bin",

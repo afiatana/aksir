@@ -34,3 +34,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn(f"Explore v{aksir.__version__} ", html)
         self.assertIn('href="https://github.com/afiatana/aksir/actions/workflows/ci.yml"', html)
         self.assertNotRegex(html, r"\d+ tests green")
+
+    def test_npm_requires_node_24_for_generated_sqlite_servers(self):
+        manifest = json.loads((ROOT / "packages/npm/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["engines"]["node"], ">=24")
+        self.assertIn("Node >= 24", (ROOT / "packages/npm/README.md").read_text(encoding="utf-8"))

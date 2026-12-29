@@ -17,7 +17,7 @@ Native Rust HTTP(S) ports need curl on PATH. See the
 npm install -g @layardigital/aksir
 ```
 
-Requires Node >= 18 and Python >= 3.10 on PATH. The reference compiler is
+Requires Node >= 24 and Python >= 3.10 on PATH. The reference compiler is
 zero-dependency Python; this package bundles its sources and runs them via
 your system Python. The launcher checks Python 3.10+ and isolates imports
 from the calling project. Generated TypeScript servers require Node 24+.
