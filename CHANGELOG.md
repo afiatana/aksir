@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Sensitive root POST/PUT/PATCH values now require a caller authenticated
+  as admin on an API naming that role explicitly. Other roles can still edit
+  public fields. Generate trusted write schemas with --admin-contracts DIR.
+
 - Both checkers reject public DELETE on entities with secret or pii columns
   (AKS-AUTH-004). Add an auth block to the DELETE route before rebuilding.
 

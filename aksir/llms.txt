@@ -6,14 +6,14 @@ SQLite FK: customerId: Customer (or Customer?) points to Customer.id uuid.
 GET ?include=parents adds $related. POST accepts parent objects (4 levels).
 Plain routes only, matching roles or public parent.
 WASM rejects secret/pii fields and FKs (AKS-TARGET-002). Use TS/Rust.
-Robotics is simulation only. For ambiguous GETs use via.
+Use via for ambiguous GETs.
 Never send id in create/update bodies. q searches public str fields.
 
 ## File rules
 
 - First line exactly `aksir 1`. One node per line. `#` starts a comment line.
 - Exactly one `app`. Names [A-Za-z_][A-Za-z0-9_]*, unique, not
-  reserved. Id = kind.name. Duplicate ids/routes: errors.
+  reserved. Id = kind.name.
 - Paths: `/` + [A-Za-z0-9/._~!$&()*+,=:@%-], whole-segment `{id}`
   (api only, only param). No quotes/backticks/${}/semicolons/`//`.
 - `aksir check --json`: ALL errors at once, lines + hints
@@ -41,8 +41,9 @@ POST <- E -> E; PUT/PATCH /x/{id} <- E -> E; DELETE /x/{id} -> E.
 
 Types: bool int float decimal money str str(min..max) uuid time bytes
 enum(a|b|c) [T] T? EntityName. Labels: public internal secret pii
-(default internal); secret/pii excluded from API/UI/OpenAPI/client,
-banned in ui fields and port/fn types.
+(default internal). No secret/pii in UI, responses, public contracts or
+port/fn types. Top-level POST/PUT/PATCH: explicit admin role only,
+optional, null clears. Private schemas: build --admin-contracts DIR.
 
 ## Capabilities (closed whitelist; db.raed is an error)
 
@@ -53,7 +54,7 @@ fn caps subset of api caps; sensor device.read; actuator
 device.actuate. App cap = grant ceiling.
 
 ## Auth
-GET defaults public. Writes require auth or explicit public. Secret/pii inputs require auth.
+GET defaults public. Writes: auth or public. Sensitive entities: auth incl DELETE.
 
 `auth { admin, editor }` or `auth { any }` (alone); roles
 [a-z][a-z0-9_-]*. Bearer token from env `AKSIR_TOKEN_<ROLE>`:
@@ -160,7 +161,6 @@ aksir explain app.aks [api.listProducts] --json
 aksir simulate robot.aks --missing-at 5 --json
 aksir mcp  # stdio MCP: llms/check/budget/patch/explain/build
 ```
-Build fails on errors.
 
 ## Avoid
 

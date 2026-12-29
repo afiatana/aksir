@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
+
+from .interop import emit_interop
 
 from .checker import budget_report, check
 from .codegen import build as codegen_build
@@ -37,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--steps", type=int, default=200)
         if name == "build":
             p.add_argument("--out", default="dist")
+            p.add_argument("--admin-contracts", metavar="DIR",
+                           help="emit privileged write-only contracts outside the public build")
             p.add_argument("--target", default="ts", choices=["ts", "rust", "wasm"])
         if name == "patch":
             p.add_argument("patch_file")
@@ -181,9 +186,18 @@ def main(argv: list[str] | None = None) -> int:
                   if args.json else
                   "build refused: checker diagnostics must be fixed first")
             return 1
+        if args.admin_contracts:
+            public, private = Path(args.out).resolve(), Path(args.admin_contracts).resolve()
+            if private.is_relative_to(public) or public.is_relative_to(private):
+                message = "Admin contracts require a directory separate from the public build."
+                print(json.dumps({"ok": False, "diagnostics": [
+                    {"code":"AKS-AUTH-005","message":message}]}) if args.json else message)
+                return 1
         builder = {'rust': build_rust, 'wasm': build_wasm}.get(args.target, codegen_build)
         try:
             files = builder(graph, args.out)
+            if args.admin_contracts:
+                emit_interop(graph, args.admin_contracts, admin=True)
         except ValueError as exc:
             diag = {"code": "AKS-FN-003", "node": None, "line": None,
                     "message": str(exc), "rule": str(exc),
@@ -195,7 +209,8 @@ def main(argv: list[str] | None = None) -> int:
                   if args.json else f"build refused: {exc}")
             return 1
         print(json.dumps({"ok": True, "graph_hash": graph.hash,
-                          "out": args.out, "files": files}, indent=2)
+                          "out": args.out, "files": files,
+                          **({"admin_contracts":args.admin_contracts} if args.admin_contracts else {})}, indent=2)
               if args.json else
               f"built {', '.join(files)} -> {args.out} (graph {graph.hash[:19]}...)")
         return 0

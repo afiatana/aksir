@@ -9,6 +9,15 @@ def write_fields(entity: Node) -> dict:
             if name != "id" and field["label"] not in ("secret", "pii")}
 
 
+def sensitive_writes(api: Node, entity: Node) -> dict:
+    """Only explicitly named admins can supply private fields on root writes."""
+    if (api.kind != "api" or api.props["method"] not in ("POST", "PUT", "PATCH")
+            or "admin" not in (api.props.get("auth") or [])):
+        return {}
+    return {k: v for k, v in entity.props["fields"].items()
+            if k != "id" and v["label"] in ("secret", "pii")}
+
+
 def required_fields(entity: Node) -> list[str]:
     return [name for name, field in write_fields(entity).items()
             if not field["type"].endswith("?")]

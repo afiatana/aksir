@@ -23,7 +23,7 @@ import re
 from .interop import emit_interop
 from .parser import Graph
 from .operations import (MAX_NESTING, required_fields, mutating_port,
-                         nested_routes, parent_routes)
+                         nested_routes, parent_routes, sensitive_writes)
 from . import port_runtime
 
 _SQL_TYPES = {"uuid": "TEXT", "str": "TEXT", "money": "REAL",
@@ -649,11 +649,18 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                        'if(!portKey)return;')
         fnn = fn_for(graph, api)
         single = "{id}" in api.props["path"]
+        field_guard = ""
+        private = [k for k in ent["fields"] if k not in ent["public_fields"]]
+        if private and method in ("POST", "PUT", "PATCH"):
+            role_check = ('authenticate(req,["admin"])!==0' if
+                          sensitive_writes(api, graph.nodes["entity." + ref]) else 'true')
+            field_guard = (f'if(Object.keys(b).some(k=>{json.dumps(private)}.includes(k))&&{role_check})'
+                           'return send(403,{error:"forbidden"});')
         if method == "POST" and parent_routes(graph, api):
             handlers.append(f"""
 if({cond}){{{guard}
   const b=await readBody(req,res);
-  if(b===null)return;
+  if(b===null)return;{field_guard}
   db.exec("BEGIN IMMEDIATE");
   let created;
   try{{
@@ -861,7 +868,7 @@ if({cond}){{{guard}
                 f'if({cond}){{{guard}'
                 + (pre if method != "POST" else "")
                 + f'const b=await readBody(req,res);'
-                f'if(b===null)return;'
+                f'if(b===null)return;{field_guard}'
                 f'{body}'
                 + (pre if method == "POST" else "")
                 + f'{reserve}{port_call}{done}}}')

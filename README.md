@@ -79,7 +79,12 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
 - **Auth.** GET defaults to public. Every write must explicitly declare
   `auth { admin, editor }`, `auth { any }` or the standalone keyword `public`.
   POST, PUT, PATCH and DELETE on entities with secret or pii fields require authentication.
-  SQLite PUT and PATCH preserve sensitive fields omitted by the caller.
+  To set or clear a sensitive field, the endpoint must explicitly list
+  `admin` and the caller must authenticate as admin. SQLite PUT and PATCH
+  preserve omitted private fields. Use `aksir build app.aks --out dist
+  --admin-contracts private-contracts` for privileged OpenAPI, MCP and
+  client files. Keep that directory private. UI and default contracts omit
+  sensitive fields. Read the [write rules](docs/graph-ir-spec.md#sensitive-writes).
   Generated servers check
   `Authorization: Bearer <token>` against env `AKSIR_TOKEN_<ROLE>` with
   constant-time comparison: 401 missing/invalid, 403 wrong role, and 503

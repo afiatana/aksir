@@ -232,7 +232,7 @@ rejected as egress (AKS-FLOW-002) - send a projection entity instead;
 composed cpu budget along api -> port is checked against the app bound
 (AKS-BUDGET-001 with path). Every build target emits `openapi.json`,
 `mcp-tools.json`, and a typed `client.ts` beside the generated system,
-secret/pii fields excluded from all three. Example:
+secret/pii fields excluded from all three by default. Example:
 `examples/shop-payments.aks`.
 
 Non-GET ports require an Idempotency-Key header. See
@@ -260,6 +260,27 @@ TypeScript uses fetch for HTTP(S). Native Rust invokes the system curl
 executable with certificate verification, a timeout and a 1 MiB response
 limit. Both targets reject redirects. A WASM build that needs a port
 stops before writing files with AKS-TARGET-001 naming the API.
+
+## Sensitive writes
+
+The same authenticated POST, PUT and PATCH endpoints accept optional
+`secret` and `pii` fields in the root object only if `admin` is explicitly
+listed in the route and the authenticated role is admin. A role allowed
+to write ordinary fields receives 403 if it supplies any private field,
+including null. An `auth { any }` route does not opt in. The normal role
+policy controls deletion. Nested input cannot set private fields.
+
+Explicit null clears a column. Omitting it on PUT or PATCH preserves the
+stored value. Private writes are stored in SQLite. Labels do not encrypt
+columns. Responses, UI, hooks and default client contracts omit these fields.
+Treat the graph and generated server source as private too.
+
+Run `aksir build app.aks --out dist --admin-contracts private-contracts`
+to generate a separate OpenAPI, MCP and TypeScript client for trusted
+admin callers. Private request properties are writeOnly, nullable and
+marked x-aksir-write-role=admin. Keep the directories disjoint and never
+serve the privileged files to browsers. The option only emits contracts.
+Server role checks apply on every build.
 
 ## Edge / robotics profile (Phase 4, implemented 27 December 2026)
 

@@ -27,7 +27,7 @@ from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _entity_model,
                       response_headers, search_clause, relation_sql, dependent_queries,
                       insert_sql, joined_select)
 from .interop import emit_interop
-from .operations import MAX_NESTING, mutating_port, nested_routes, parent_routes
+from .operations import MAX_NESTING, mutating_port, nested_routes, parent_routes, sensitive_writes
 from .port_runtime import LEDGER
 from .parser import Graph
 
@@ -630,6 +630,13 @@ def _handlers(graph: Graph, model: dict) -> str:
         select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
         port = port_for(graph, api)
         guard = _auth_guard_rs(api)
+        private = [k for k in ent["fields"] if k not in ent["public_fields"]]
+        if private and method in ("POST", "PUT", "PATCH"):
+            role_check = ('auth_status(authorization.as_deref(), &["admin"]) != 0' if
+                          sensitive_writes(api, graph.nodes["entity." + ref]) else 'true')
+            supplied = " || ".join(f'has_key(&body,{rust_str(k)})' for k in private)
+            guard += (f'if ({supplied}) && {role_check} {{'
+                      'return respond(&mut stream,403,"application/json",r#"{"error":"forbidden"}"#);}')
         if method == "POST" and parent_routes(graph, api):
             out.append(f"""
         {cond} {{{guard}
