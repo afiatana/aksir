@@ -2,6 +2,7 @@
 
 ## [0.5.1] - 2026-12-29
 
+- Generated TypeScript servers compile each parameterized path once at startup.
 - The npm package now declares Node 24 or newer for generated SQLite servers.
 - Both parsers reject reserved storage names and case-insensitive field collisions.
 - Generated TypeScript servers stop reading port responses above 1 MiB.

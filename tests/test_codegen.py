@@ -15,6 +15,52 @@ EXAMPLES = pathlib.Path(__file__).parent.parent / "examples"
 
 
 class CodegenTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node not available")
+    def test_index_route_is_compiled_once_across_requests_and_methods(self):
+        graph = parse((EXAMPLES / "shop-crud.aks").read_text(encoding="utf-8"))
+        probe = """
+import {Server} from "node:http";
+import {once} from "node:events";
+let count = 0, server;
+const listen = Server.prototype.listen;
+Server.prototype.listen = function() {
+  server = this;
+  return listen.call(this, 0, "127.0.0.1");
+};
+globalThis.RegExp = new Proxy(RegExp, {
+  construct(target, args, ctor) {
+    if (String(args[0]).startsWith("^/products/")) count++;
+    return Reflect.construct(target, args, ctor);
+  }
+});
+await import("./server.ts");
+const startup = count;
+if (!server.listening) await once(server, "listening");
+const base = "http://127.0.0.1:" + server.address().port + "/products/";
+const uuid = "11111111-2222-4333-8444-555555555555";
+const statuses = [];
+try {
+  for (const [method, id] of [["GET", uuid], ["GET", "%FF"], ["DELETE", uuid], ["GET", uuid]]) {
+    const r = await fetch(base + id, {method});
+    await r.text();
+    statuses.push(r.status);
+  }
+  console.log(JSON.stringify({startup, count, statuses}));
+} finally {
+  server.close();
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            build(graph, tmp)
+            run = subprocess.run(["node", "--input-type=module", "-e", probe], cwd=tmp,
+                                 env={**os.environ, "AKSIR_DB": ":memory:", "AKSIR_TOKEN_ADMIN": "test"},
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            result = json.loads(run.stdout.strip().splitlines()[-1])
+            self.assertEqual(result["statuses"], [404, 422, 401, 404])
+            self.assertEqual(result["startup"], 1)
+            self.assertEqual(result["count"], 1)
+
     def test_build_emits_backend_frontend_and_graph(self):
         graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:

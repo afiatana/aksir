@@ -314,23 +314,16 @@ def _row_fix_js(ent: dict, var: str = "rows") -> str:
 _UUID_JS = ("/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
             "[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/")
 
-def _route_match_js(api) -> tuple[str, str]:
-    """(condition, param-extraction) for a possibly-parameterized path.
-
-    Literal segments compare exactly; {id} captures one segment,
-    URL-decoded. Malformed percent-encoding simply does not match.
-    """
+def _route_match_js(api, patterns: dict[str, str]) -> tuple[str, str]:
+    """Reuse a stateless pattern per path. Keep each capture local to the request."""
     path = api.props["path"]
+    method = f'req.method==={js_str(api.props["method"])}'
     if "{id}" not in path:
-        return (f'req.method==={js_str(api.props["method"])}'
-                f'&&url.pathname==={js_str(path)}'), ""
-    pattern = "^" + re.escape(path).replace(r"\{id\}", "([^/]+)") + "$"
-    regex = f'new RegExp({js_str(pattern)})'
-    cond = (f'req.method==={js_str(api.props["method"])}'
-            f'&&{regex}.test(url.pathname)')
-    extract = (f'let id;try{{id=decodeURIComponent('
-               f'url.pathname.match({regex})[1]);}}'
-               f'catch{{return send(422,{{error:"invalid id"}});}}')
+        return f'{method}&&url.pathname==={js_str(path)}', ""
+    regex = patterns[path]
+    cond = f'{method}&&(routeMatch={regex}.exec(url.pathname))!==null'
+    extract = ('let id;try{id=decodeURIComponent(routeMatch[1]);}'
+               'catch{return send(422,{error:"invalid id"});}')
     return cond, extract
 
 
@@ -625,7 +618,7 @@ def _nested_js(graph, model):
     return "\n".join(helpers)
 
 
-def _handlers_js(graph: Graph, model: dict) -> list[str]:
+def _handlers_js(graph: Graph, model: dict, patterns: dict[str, str]) -> list[str]:
     handlers = []
     # Literal routes before {id} routes so /products/search is not
     # captured as an id.
@@ -640,7 +633,7 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
         method = api.props["method"]
         pub = ",".join(sql_ident(f) for f in ent["public_fields"])
         select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
-        cond, extract = _route_match_js(api)
+        cond, extract = _route_match_js(api, patterns)
         guard = _auth_guard_js(api)
         port = port_for(graph, api)
         guarded = mutating_port(graph, api)
@@ -982,7 +975,14 @@ def _server_ts(graph: Graph, model: dict) -> str:
         else:
             auth += "const authenticate=authCheck;"
     first_route = pages[0][0] if pages else "/"
-    handlers = "\n".join(_handlers_js(graph, model))
+    paths = sorted({a.props["path"] for a in graph.by_kind("api") if "{id}" in a.props["path"]})
+    patterns = {path: f"route{i}" for i, path in enumerate(paths)}
+    routes = []
+    for path, name in patterns.items():
+        pattern = "^" + re.escape(path).replace(r"\{id\}", "([^/]+)") + "$"
+        routes.append(f"const {name}=new RegExp({js_str(pattern)});")
+    route_defs = "\n".join(routes)
+    handlers = "\n".join(_handlers_js(graph, model, patterns))
     # Custom-logic imports: module paths are relative to this
     # generated server.ts (the build out dir); build copies nothing,
     # the user places the hand-written file at that relative path.
@@ -1012,7 +1012,9 @@ function cached(db,sql){{
 const HEADERS={json.dumps(response_headers(pages))};
 const PAGES={pages_obj};
 const FIRST_PAGE={js_str(first_route)};
+{route_defs}
 createServer(async(req,res)=>{{
+{"let routeMatch;" if patterns else ""}
 {auth}
 if(process.env.AKSIR_AUDIT==="1")res.once("finish",()=>console.info(JSON.stringify({{
   method:req.method,status:res.statusCode,user:actor?.id??null,at:new Date().toISOString()
