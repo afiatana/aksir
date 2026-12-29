@@ -85,6 +85,8 @@ key. Use persistent SQLite, share the same database across processes handling
 one operation, and ensure the provider supports that header. Use globally
 unique keys across tenants. Keep the ledger for the lifetime of the orders.
 
+- Both backends reject port responses above 1 MiB with 502. TypeScript
+  enforces the limit while reading the decoded stream, even without a length.
 - TypeScript commits the successful business write and its cached response
   in one transaction. The same key, authenticated caller, route and payload
   replay the recorded status and response. Shared tokens identify the role,

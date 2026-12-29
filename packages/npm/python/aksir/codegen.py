@@ -475,8 +475,7 @@ def _port_call_js(port, created_expr: str | None) -> str:
         f'let portRes;try{{const pr=await fetch('
         f'process.env[{js_str(port_env_var(port))}]??'
         f'{js_str(port.props["url"])},{{{",".join(opts)}}});'
-        f'const pt=await pr.text();'
-        f'if(!pr.ok)throw new Error("port status "+pr.status);'
+        f'const pt=await readPortResponse(pr);'
         f'try{{portRes=JSON.parse(pt)}}catch{{portRes=pt}}}}'
         f'catch(e){{return send(502,{{error:'
         + js_str("port " + port.name + " failed") + "});}")
@@ -999,6 +998,7 @@ import {{randomUUID,createHash,timingSafeEqual}} from "node:crypto";
 import {{readFileSync}} from "node:fs";
 {_database_runtime(graph, model)}
 {_nested_js(graph, model)}
+{port_runtime.RESPONSE if graph.by_kind("port") else ""}
 {port_runtime.RUNTIME if any(mutating_port(graph, a) for a in graph.by_kind("api")) else ""}
 {_auth_runtime_js(graph)}
 // Only list templates are cached. Filter values are SQL parameters.

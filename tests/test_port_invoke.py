@@ -39,7 +39,7 @@ def free_port():
 
 
 class MockPort:
-    def __init__(self, status=200):
+    def __init__(self, status=200, *, response_bytes=None, declare_length=True):
         self.received = []
         self.keys = []
         outer = self
@@ -57,9 +57,16 @@ class MockPort:
                     {"charged": True, "ref": "pay-1"}).encode()
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(payload)))
+                if response_bytes is not None:
+                    payload = b'"' + b'x' * (response_bytes-2) + b'"'
+                if declare_length:
+                    self.send_header("content-length", str(len(payload)))
                 self.end_headers()
-                self.wfile.write(payload)
+                try:
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    if response_bytes is None:
+                        raise
 
             def log_message(self, *args):
                 pass
@@ -176,6 +183,25 @@ class TypeScriptPortInvokeTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT result FROM _aksir_port_keys").fetchall(),[(None,)])
                 self.assertEqual(post(url, payload)[0],409)
                 self.assertEqual(mock.keys, ["order-2026-001"])
+
+    def test_response_byte_limit_with_and_without_length(self):
+        limit = 1024 * 1024
+        for size, declared in ((limit,False), (limit+1,False), (limit+1,True)):
+            with self.subTest(size=size, declared=declared), server_dir(self) as tmp, \
+                    MockPort(response_bytes=size, declare_length=declared) as mock:
+                port = self.run_server(tmp, mock.url)
+                url = f"http://127.0.0.1:{port}/checkout"
+                payload = {"total":42,"status":"new"}
+                code, body = post(url,payload)
+                if size <= limit:
+                    self.assertEqual(code,201)
+                    self.assertEqual(len(body["port"]),limit-2)
+                else:
+                    self.assertEqual(code,502)
+                    self.assertEqual(post(url,payload)[0],409)
+                    with closing(sqlite3.connect(pathlib.Path(tmp)/"test.db")) as db:
+                        self.assertEqual(db.execute("SELECT count(*) FROM receipt").fetchone(),(0,))
+                self.assertEqual(len(mock.received),1)
 
     def test_lost_port_response_never_reissues_charge(self):
         with server_dir(self) as tmp, MockPort(None) as mock:

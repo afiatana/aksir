@@ -5,6 +5,26 @@ LEDGER = """CREATE TABLE IF NOT EXISTS "_aksir_port_keys" (
     reserved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 )"""
 
+# Count decoded bytes as they arrive, including streams without Content-Length.
+RESPONSE = r"""
+async function readPortResponse(response) {
+  const limit = 1024 * 1024;
+  if (!response.ok || Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    throw Error("port response rejected");
+  }
+  if (!response.body) return "";
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > limit) throw Error("port response too large");
+    chunks.push(chunk);
+  }
+  return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks,size));
+}
+"""
+
 # A committed pending key survives transport failure, process loss and local
 # rollback. Never keep a SQLite transaction open during an HTTP round trip.
 RUNTIME = r"""
