@@ -172,6 +172,13 @@ def check(graph: Graph) -> list[dict]:
                                    "declare id: uuid on this entity"))
         for fname, spec in ent.props["fields"].items():
             ref = spec["type"].rstrip("?")
+            if ref[:1].isupper() and ref in entities:
+                parent_id = entities[ref].props["fields"].get("id", {})
+                if (parent_id.get("type") != "uuid" or parent_id.get("label") in ("secret","pii")
+                        or spec["label"] in ("secret", "pii") or fname == "id"):
+                    diags.append(_diag("AKS-REL-001", ent,
+                                       f"{fname} requires a visible UUID reference to {ref}.id",
+                                       "declare a public uuid id on the parent and a non-sensitive reference field"))
             if ref[:1].isupper() and ref not in entities:
                 diags.append(_diag(
                     "AKS-REF-001", ent,
@@ -346,6 +353,10 @@ def check(graph: Graph) -> list[dict]:
                 "rename one of them; uses names a port or an fn"))
             continue
         if uses in ports:
+            if api.props["method"] == "GET" and ports[uses].props["method"] != "GET":
+                diags.append(_diag("AKS-PORT-001", api,
+                                   "GET cannot invoke a mutating port",
+                                   "use an authenticated write API with an Idempotency-Key"))
             if "net.egress" not in set(api.props.get("cap", [])):
                 diags.append(_diag(
                     "AKS-CAP-001", api,

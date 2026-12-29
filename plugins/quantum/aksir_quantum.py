@@ -103,7 +103,7 @@ def _read(path: Path) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="aksir quantum", allow_abbrev=False,
+    parser = argparse.ArgumentParser(prog="aksir-quantum", allow_abbrev=False,
                                      description="Simulate an ideal H/X/Z/CX circuit locally.")
     parser.add_argument("file", type=Path, help="UTF-8 JSON circuit")
     mode = parser.add_mutually_exclusive_group()
@@ -131,3 +131,11 @@ def main(argv: list[str]) -> int:
         for bits, probability in result["probabilities"].items():
             print(f"{bits}  {probability}")
     return 0
+
+
+def cli():
+    return main(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

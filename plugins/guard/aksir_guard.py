@@ -255,7 +255,7 @@ def _check(args: argparse.Namespace, report: dict) -> int:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="aksir guard", allow_abbrev=False,
+    parser = argparse.ArgumentParser(prog="aksir-guard", allow_abbrev=False,
                                      description="Inventory a static build. Scanning requires --engine clamav or defender.")
     parser.add_argument("folder", type=Path)
     group = parser.add_mutually_exclusive_group()
@@ -279,3 +279,11 @@ def main(argv: list[str]) -> int:
         for key, value in report.items():
             print(f"{key}: {json.dumps(value)}")
     return code
+
+
+def cli():
+    return main(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli())

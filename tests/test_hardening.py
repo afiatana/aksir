@@ -309,7 +309,7 @@ class WasmHardeningTest(unittest.TestCase):
     def test_wasm_target_hostile_bodies_and_pages(self):
         from aksir.codegen_wasm import build_wasm
         with server_dir(self) as tmp:
-            build_wasm(parse(GRAPH), tmp)
+            build_wasm(parse(GRAPH.replace(", cost: money secret", "")), tmp)
             proc_build = subprocess.run(
                 [RUSTC, "--target", "wasm32-unknown-unknown", "-O",
                  "-C", "panic=abort", "-C", "strip=symbols",

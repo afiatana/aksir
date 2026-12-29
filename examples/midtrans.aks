@@ -1,0 +1,5 @@
+aksir 1
+app checkout
+entity Payment { id: uuid, total: int }
+api startPayment POST /checkout <- Payment -> Payment uses sandbox auth { admin } cap { db.write, net.egress }
+port sandbox POST http://127.0.0.1:8788/charge <- Payment -> Payment cap { net.egress } budget { latency: 15000ms }

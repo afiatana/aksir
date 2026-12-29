@@ -19,6 +19,15 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class LlmsTxtTest(unittest.TestCase):
+    def test_target_limits_and_optional_tools(self):
+        text = (ROOT / "llms.txt").read_text(encoding="utf-8")
+        self.assertIn("AKS-TARGET-002", text)
+        self.assertIn("Idempotency-Key", text)
+        for extra in ("quantum","guard"):
+            self.assertNotIn("aksir "+extra,text)
+            for source in (ROOT/"aksir", ROOT/"packages/npm/python/aksir"):
+                self.assertFalse((source/(extra+".py")).exists())
+
     def test_examples_parse_and_check_clean(self):
         text = (ROOT / "llms.txt").read_text(encoding="utf-8")
         blocks = re.findall(r"```aks\n(.*?)```", text, re.S)

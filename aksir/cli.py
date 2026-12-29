@@ -24,16 +24,8 @@ def _load(path: str):
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["quantum"]:
-        from .quantum import main as quantum_main
-        return quantum_main(argv[1:])
-    if argv[:1] == ["guard"]:
-        from .guard import main as guard_main
-        return guard_main(argv[1:])
     ap = argparse.ArgumentParser(prog="aksir")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("quantum", help="simulate a bounded circuit or emit QASM")
-    sub.add_parser("guard", help="check artifact integrity or run ClamAV")
     sub.add_parser("mcp", help="stdio MCP server (JSON-RPC, tools: "
                    "llms/check/budget/patch/explain/build)")
     for name in ("check", "budget", "build", "patch", "simulate", "explain"):

@@ -10,12 +10,12 @@ import tempfile
 import unittest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parent
 
 
 class QuantumTests(unittest.TestCase):
     def test_cli_bell_pair(self):
-        result = subprocess.run([sys.executable, "-B", "-m", "aksir", "quantum",
+        result = subprocess.run([sys.executable, "-B", "-m", "aksir_quantum",
                                  "examples/bell.json", "--json"],
                                 cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -26,7 +26,7 @@ class QuantumTests(unittest.TestCase):
         self.assertEqual(report["gates"], 2)
 
     def test_phase_is_preserved_until_interference(self):
-        from aksir.quantum import simulate
+        from aksir_quantum import simulate
         for gates, expected in [
             ([], {"0": 1}),
             ([["H", 0]], {"0": 0.5, "1": 0.5}),
@@ -37,7 +37,7 @@ class QuantumTests(unittest.TestCase):
                 self.assertEqual(simulate({"qubits": 1, "gates": gates})["probabilities"], expected)
 
     def test_control_and_target_are_ordered_and_zero_is_rightmost(self):
-        from aksir.quantum import simulate
+        from aksir_quantum import simulate
         for gates, expected in [
             ([["X", 0], ["CX", 2, 0]], {"001": 1}),
             ([["X", 2], ["CX", 2, 0]], {"101": 1}),
@@ -47,7 +47,7 @@ class QuantumTests(unittest.TestCase):
                 self.assertEqual(simulate({"qubits": 3, "gates": gates})["probabilities"], expected)
 
     def test_largest_circuit_stays_normalized(self):
-        from aksir.quantum import simulate
+        from aksir_quantum import simulate
         report = simulate({"qubits": 12, "gates": [["H", 11]] * 120})
         self.assertEqual(report["state_bytes"], 32768)
         self.assertEqual(report["probabilities"], {"000000000000": 1})
@@ -56,7 +56,7 @@ class QuantumTests(unittest.TestCase):
         self.assertEqual(set(uniform["probabilities"].values()), {1 / 4096})
 
     def test_invalid_schema_arity_indices_and_limits_rejected_on_both_paths(self):
-        from aksir.quantum import simulate, to_qasm
+        from aksir_quantum import simulate, to_qasm
         bad = [None, [], {}, {"qubits": 1}, {"qubits": 1, "gates": [], "extra": None}]
         bad.extend({"qubits": q, "gates": []} for q in (False, 0, 2.0, 13, "2", None))
         bad.extend({"qubits": 2, "gates": g} for g in (
@@ -69,7 +69,7 @@ class QuantumTests(unittest.TestCase):
                     run(obj)
 
     def test_qasm_emits_measurement_and_preserves_control_order(self):
-        from aksir.quantum import to_qasm
+        from aksir_quantum import to_qasm
         program = to_qasm({"qubits": 2, "gates": [["X", 0], ["H", 1], ["CX", 1, 0], ["Z", 1]]})
         self.assertEqual(program.splitlines(), [
             "OPENQASM 3.0;", 'include "stdgates.inc";', "qubit[2] q;", "bit[2] c;",
@@ -77,7 +77,7 @@ class QuantumTests(unittest.TestCase):
         ])
 
     def test_bad_files_produce_json_errors_and_never_partial_qasm(self):
-        from aksir.quantum import main
+        from aksir_quantum import main
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "circuit.json"
             for raw in (None, b"{", b"\xff", b'{"qubits":1,"qubits":2,"gates":[]}',

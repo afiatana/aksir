@@ -1,19 +1,16 @@
 # Aksir
 
-**AI writes one graph. Aksir builds the whole system, on budget.**
+**Describe your data once. Generate CRUD APIs and forms from one graph.**
 
-Aksir (*aksara* + IR) is an AI-native intermediate language: agents patch one
-semantic graph, the compiler checks capability, data-flow, and resource
-budgets statically, and codegen emits backend, frontend, and edge targets
-that run light on CPU and low-memory devices.
+Aksir is a small intermediate language for AI coding agents. Describe
+entities, access rules, routes and forms in a text graph. Check the graph,
+preview changes and generate a backend, a browser UI and client contracts.
 
-> Status: design phase, alpha. Nothing here is production-ready yet.
-> Benchmarks, not claims, will decide what Aksir is good at. The honest
-> positioning today: an IR for agent-written CRUD systems that is safe to
-> generate — strict parsing, checked budgets/capabilities, and generated
-> servers that validate input and do not crash on hostile bodies.
+> Alpha. Review generated code and test migrations before deployment.
+> Version 0.5.0 requires explicit write permissions and idempotency keys
+> for operations that invoke a mutating port. Review the upgrade notes.
 
-## Try Aksir 0.4.1
+## Try the examples
 
 Run these examples from the [repository](https://github.com/afiatana/aksir)
 root with Python 3.10+ and Node 24+. See the [upgrade notes](https://github.com/afiatana/aksir/blob/main/CHANGELOG.md)
@@ -23,10 +20,9 @@ before regenerating an existing project.
 python -m aksir check examples/shop-crud.aks --json
 python -m aksir patch examples/shop.aks examples/add-search.patch.json --dry-run --json
 python -m aksir build examples/shop-crud.aks --out dist
-python -m aksir guard dist --write-manifest trusted.json --json
-python -m aksir guard dist --verify trusted.json --json
+python -m aksir check examples/orders.aks --json
 python -m aksir simulate examples/robot.aks --missing-at 3 --json
-python -m aksir quantum examples/bell.json --json
+python -m aksir build examples/shop-wasm.aks --target wasm --out dist-wasm
 ~~~
 
 Run the Node server with **node dist/server.ts** and open http://localhost:8787/.
@@ -36,9 +32,23 @@ before starting, and enter it in the page's access field. Keep the database
 outside the build tree. Deploy index.html alongside server.ts or host.mjs.
 For an example with no public data routes see [private mode](https://github.com/afiatana/aksir/blob/main/docs/private-mode.md).
 
-- [Guard](https://github.com/afiatana/aksir/blob/main/docs/guard.md) supports local Defender and ClamAV scans.
-  Integrity verification alone does not scan for malware.
-- [Circuit simulation and OpenQASM](https://github.com/afiatana/aksir/blob/main/docs/quantum.md) are local tools.
+### Storage and external operations
+
+- [Orders](examples/orders.aks) links customers, orders and line items.
+  A field such as `customerId: Customer` stores a UUID. TypeScript and
+  native Rust enforce the relationship in SQLite and restrict deletion.
+  Request `?include=parents` for a joined read. A POST can create related
+  parents in the same transaction when their permissions allow it.
+- [Port retries](docs/operations.md) require an Idempotency-Key for
+  non-GET ports. Reconcile unknown results before creating a new operation.
+  See the [Midtrans Sandbox exercise](docs/operations.md#midtrans-sandbox).
+- WASM is an in-memory target. Graphs with secret or pii fields, foreign
+  keys, external port calls or custom functions fail before generation.
+- Optional tools now install separately. See [Guard](plugins/guard/README.md)
+  and [Quantum](plugins/quantum/README.md) for standalone commands.
+
+### Agent workflow
+
 - The [compiler guide](https://github.com/afiatana/aksir/blob/main/llms.txt) covers graph edits. Use the [specification](https://github.com/afiatana/aksir/blob/main/docs/graph-ir-spec.md#full-stack-development-revision)
   for UI bindings, budgets and storage. The generated client accepts
   per-call baseUrl, fetch, token or getToken options.
@@ -46,7 +56,7 @@ For an example with no public data routes see [private mode](https://github.com/
   hash before replacement. Choose a new output path when making a copy.
   Provenance is appended separately after the graph has been saved.
 
-## Install (v0.4.1 alpha)
+## Install (v0.5.0 alpha)
 
 ```sh
 pip install aksir     # PyPI: full CLI
@@ -80,7 +90,7 @@ The unscoped npm name `aksir` is blocked by npm's name-similarity rule
   (full CRUD: GET list/single, POST, PUT, PATCH, DELETE on `{id}`
   paths, paginated lists), one page per UI node, SQLite schema with additive
   startup migration and indexed IDs, typed interop ports with
-  server-side invocation on TS and HTTP-only Rust, plus OpenAPI, MCP tool definitions, and a
+  HTTP(S) invocation on TS and Rust (system curl), plus OpenAPI, MCP tool definitions, and a
   typed client. Generated servers size-cap and strictly type-validate
   request bodies and answer 500 instead of dying on handler errors.
 - **Custom-logic escape hatch.** A typed `fn` node points at
@@ -133,7 +143,7 @@ Claude Code one-liner: `claude mcp add aksir -- aksir mcp`.
 ## Roadmap (not implemented)
 
 - Self-service accounts, password login, sessions, OAuth/OIDC and automatic token rotation.
-- Real-app basics beyond CRUD: custom constraints, relations, advanced filtering/sorting, path parameters other than `{id}`.
+- Real-app basics beyond CRUD: custom constraints, joins, advanced filtering/sorting, path parameters other than `{id}`.
 - Runtime budget enforcement, realtime channels, ROS 2/DDS/MQTT
   adapters, GPU/VRAM budget algebra, destructive/rename migrations,
   and formal proof for critical modules.

@@ -10,9 +10,10 @@ the Python sources in aksir/. packages/crate is a separate checker subset.
 - Use python -m unittest discover -s tests -v for the suite. Node 24, Rust,
   SQLite and wasm32-unknown-unknown enable integration tests on Linux.
 - Use node scripts/test-ui.mjs with Playwright and Chromium for the browser.
+- Run plugin tests from each plugins/<tool> directory with python -m unittest discover.
 - Run cargo test from packages/crate for the Rust subset.
 - After Python edits run node scripts/sync-npm.mjs. Keep the three llms.txt
   copies identical with LF endings and test any edited examples.
 - Generate into a new folder. Review external ports and hand-written modules
   before executing builds. Keep tokens, databases and trusted manifests
-  outside release artifacts. See docs/guard.md.
+  outside release artifacts. See plugins/guard/README.md.

@@ -145,9 +145,11 @@ globalThis.fetch = () => {throw Error('port must use configured fetch')};
 const api = await import('./client.ts');
 const receipt = {id:'abc', total:5, status:'ok'};
 const result = await api.chargePayment(receipt, {
+  idempotencyKey: 'invoice-51',
   token: 'api-only',
   getToken: () => {throw Error('unexpected token lookup')},
   fetch: async (url, init) => {
+    assert.equal(new Headers(init.headers).get('idempotency-key'), 'invoice-51');
     assert.equal(new Headers(init.headers).has('authorization'), false);
     assert.deepEqual(JSON.parse(init.body), receipt);
     return Response.json(receipt);

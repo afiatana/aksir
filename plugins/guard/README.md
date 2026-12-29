@@ -1,5 +1,10 @@
 # Check a build before deployment
 
+Install from this directory with Python 3.10+ via `python -m pip install .`.
+Run `aksir-guard --help` or use `python aksir_guard.py --help` without installation.
+This optional tool is independent of the compiler. To run its tests, use
+`python -m unittest discover -v` here.
+
 Run Guard from a trusted working directory with a static, local output tree.
 Pause writers and exclude untrusted access during inspection and deployment.
 Guard walks files without importing them and invokes a local scanner only
@@ -8,17 +13,17 @@ settings. Guard does not change these settings or quarantine files.
 
 ```sh
 # Inventory only. No malware check or comparison.
-aksir guard dist --json
+aksir-guard dist --json
 
 # In a trusted build environment, after review, record this release once.
-aksir guard dist --write-manifest release.json --engine clamav --json
+aksir-guard dist --write-manifest release.json --engine clamav --json
 
 # At deployment, use a separately protected copy of the release manifest.
-aksir guard dist --verify release.json --engine clamav --json
+aksir-guard dist --verify release.json --engine clamav --json
 ```
 
 The two manifest options also work without ClamAV. For a scanner-only check,
-run `aksir guard dist --engine clamav`. To gate deployment on **both** checks,
+run `aksir-guard dist --engine clamav`. To gate deployment on **both** checks,
 require the verification command above to exit 0, with `integrity=matched`
 and `malware=no_detection`. Stop on either nonzero code.
 
@@ -72,7 +77,7 @@ check and has no real-time protection.
 
 ## Microsoft Defender on Windows
 
-Run `python -m aksir guard dist --engine defender --json`. Aksir locates
+Run `aksir-guard dist --engine defender --json`. Aksir locates
 MpCmdRun in system-known directories and requests a custom scan of the build
 folder with remediation off for that scan. Real-time protection remains under
 the operating system's control. Use current security intelligence.

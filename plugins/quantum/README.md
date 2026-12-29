@@ -1,10 +1,15 @@
 # Local quantum circuit experiments
 
+Install from this directory with Python 3.10+ via `python -m pip install .`.
+Run `aksir-quantum --help` or use `python aksir_quantum.py --help` without installation.
+This optional tool is independent of the compiler. To run its tests, use
+`python -m unittest discover -v` here.
+
 Run from the checkout with Python 3.10 or newer.
 
 ~~~sh
-python -m aksir quantum examples/bell.json --json
-python -m aksir quantum examples/bell.json --qasm
+aksir-quantum examples/bell.json --json
+aksir-quantum examples/bell.json --qasm
 ~~~
 
 A JSON object holds **qubits** (1 through 12) and **gates** (up to 120

@@ -18,8 +18,8 @@ class NpmLauncher(unittest.TestCase):
             here = Path(folder)
             (here / "aksir.py").write_text("raise SystemExit(43)\n")
             args = ["node", str(ROOT / "packages/npm/bin/aksir.js"),
-                    "quantum", str(ROOT / "examples/bell.json"), "--json"]
+                    "check", str(ROOT / "examples/orders.aks"), "--json"]
             result = subprocess.run(args, cwd=here, env=dict(os.environ, PYTHONPATH=folder),
                                     capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["probabilities"], {"00": 0.5, "11": 0.5})
+            self.assertTrue(json.loads(result.stdout)["ok"])

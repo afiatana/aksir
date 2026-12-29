@@ -1,13 +1,13 @@
 # Aksir (Rust crate)
 
-**AI writes one graph. Aksir builds the whole system, on budget.**
+**Describe your data once. Generate CRUD APIs and forms from one graph.**
 
 This crate is the Rust front-end subset of Aksir, an AI-native intermediate
 language: agents patch one semantic graph, the compiler enforces capability,
 safety, and resource budgets, and codegen emits backend, frontend, and
 edge/robotics targets.
 
-> Status: alpha (0.4.1), design phase. Nothing here is production-ready yet.
+> Status: alpha (0.5.0), design phase. Nothing here is production-ready yet.
 > The reference compiler (full checker + TypeScript/Rust/WASM codegen) is the
 > Python package: `pip install aksir` or `npm install -g @layardigital/aksir`.
 

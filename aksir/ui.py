@@ -6,7 +6,7 @@ from html import escape
 import json
 import re
 
-from .operations import list_api, ui_route, write_api, write_fields
+from .operations import mutating_port, list_api, ui_route, write_api, write_fields
 from .parser import Graph, Node
 
 
@@ -22,7 +22,7 @@ def _control(name: str, spec: dict) -> str:
     key = escape(name)
     attrs = f'id="f-{key}" name="{key}" aria-describedby="hint-{key}"'
     label = _title(name)
-    hint = ""
+    hint = f'UUID of an existing {escape(spec["reference"])}' if spec.get("reference") else ""
     if optional:
         attrs += " data-optional"
         label += ' <small>(optional)</small>'
@@ -74,7 +74,8 @@ def page_html(graph: Graph, model: dict, ui: Node) -> str:
                       edit=write_api(graph, ui, "PATCH") or write_api(graph, ui, "PUT"),
                       remove=write_api(graph, ui, "DELETE"))
     endpoints = {key: {"method": api.props["method"], "path": api.props["path"],
-                       "protected": bool(api.props.get("auth"))}
+                       "protected": bool(api.props.get("auth")),
+                       "keyed": mutating_port(graph, api)}
                  for key, api in routes.items() if api}
     protected = any(api["protected"] for api in endpoints.values())
     fields = write_fields(entity) if create else {}
@@ -89,6 +90,11 @@ def page_html(graph: Graph, model: dict, ui: Node) -> str:
     editor = ""
     if create:
         controls = "".join(_control(k, specs[k]) for k in fields)
+        if any(op["keyed"] for op in endpoints.values()):
+            controls += ('<div class="field"><label for="operation-key">Operation key</label>'
+                         '<input id="operation-key" maxlength="128" autocomplete="off">'
+                         '<small>Use the same unique key for retries. If the result is unknown, '
+                         'check with the provider before creating a new operation.</small></div>')
         editor = f"""
 <aside aria-labelledby="mode">
 <h2 id="mode">New {title.lower()}</h2>
@@ -267,6 +273,15 @@ async function request(op, {id, body, suffix = ""} = {}) {
   const path = op.path.replace("{id}", encodeURIComponent(id)) + suffix;
   const headers = {};
   if (op.protected && token.value.trim()) headers.authorization = "Bearer " + token.value.trim();
+  if (op.keyed) {
+    const key = $("operation-key").value.trim();
+    if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(key)) {
+      const err = new Error("Enter an operation key before submitting.");
+      err.status = 422;
+      throw err;
+    }
+    headers["Idempotency-Key"] = key;
+  }
   if (body) headers["content-type"] = "application/json";
   const res = await fetch(path, {
     method: op.method, mode:"same-origin", credentials:"omit", redirect:"error",
@@ -286,6 +301,7 @@ async function request(op, {id, body, suffix = ""} = {}) {
     error.field = data.field || String(data.error).split(" ")[0];
     throw error;
   }
+  if (op.keyed) $("operation-key").value = "";
   return data;
 }
 function explain(error) {

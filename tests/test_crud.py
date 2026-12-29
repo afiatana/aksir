@@ -100,18 +100,18 @@ def verify_storage(test, port, tmp):
     test.assertEqual(request(port, "DELETE", "/products/"+pid)[0], 200)
 
 
-def crud_flow(test, port):
+def crud_flow(test, port, sensitive=True):
     """create -> get -> patch -> put -> delete -> 404, all targets."""
     code, created = request(port, "POST", "/products",
                             {"name": "Kopi", "price": 15000,
-                             "cost": 9000, "active": True})
+                             **({"cost":9000} if sensitive else {}), "active": True})
     test.assertEqual(code, 201, created)
     test.assertNotIn("cost", created)
     pid = created["id"]
     code, got = request(port, "GET", f"/products/{pid}", token=None)
     test.assertEqual((code, got["name"]), (200, "Kopi"))
     code, patched = request(port, "PATCH", f"/products/{pid}",
-                            {"price": 16000, "cost": 9500})
+                            {"price": 16000, **({"cost":9500} if sensitive else {})})
     test.assertEqual((code, patched["price"], patched["name"]),
                      (200, 16000, "Kopi"))
     test.assertNotIn("cost", patched)
@@ -305,7 +305,7 @@ class WasmCrudTest(unittest.TestCase):
     def test_crud_and_pagination(self):
         from aksir.codegen_wasm import build_wasm
         with server_dir(self) as tmp:
-            build_wasm(parse(GRAPH), tmp)
+            build_wasm(parse(GRAPH.replace(", cost: money secret, owner: str pii", "")), tmp)
             proc_build = subprocess.run(
                 [RUSTC, "--target", "wasm32-unknown-unknown", "-O",
                  "-C", "strip=symbols", "--crate-type", "cdylib",
@@ -322,7 +322,7 @@ class WasmCrudTest(unittest.TestCase):
                                     stderr=subprocess.DEVNULL)
             self.addCleanup(stop_server, proc)
             wait_up(port, proc)
-            crud_flow(self, port)
+            crud_flow(self, port, sensitive=False)
             pagination_flow(self, port)
 
 

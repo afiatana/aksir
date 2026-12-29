@@ -1,15 +1,14 @@
 # Aksir
 
-**AI writes one graph. Aksir builds the whole system, on budget.**
+**Describe your data once. Generate CRUD APIs and forms from one graph.**
 
-Aksir (*aksara* + IR) is an AI-native intermediate language: agents patch one
-semantic graph, the compiler enforces capability, safety, and resource
-budgets, and codegen emits backend, frontend, and edge/robotics targets that
-run light on CPU, GPU, and low-memory devices.
+Generate APIs, forms and client contracts for CRUD applications.
+This package runs the Python reference compiler through Node.js.
 
-> Status: alpha (0.4.1), design phase. Nothing here is production-ready yet.
+> Status: alpha (0.5.0), design phase. Nothing here is production-ready yet.
 
-For 0.4.1, declare access on every write API. See the
+Declare access on every write API. Non-GET ports require Idempotency-Key.
+Native Rust HTTP(S) ports need curl on PATH. See the
 [upgrade notes](https://github.com/afiatana/aksir/blob/main/CHANGELOG.md).
 
 ## Install
@@ -32,13 +31,14 @@ aksir build app.aks --out dist      # emit TypeScript backend + frontend
 aksir build app.aks --target rust   # native zero-crate Rust target
 aksir build app.aks --target wasm   # WebAssembly target
 aksir patch app.aks delta.json --out app2.aks
-aksir guard dist --json             # inventory only, no malware scan
-aksir quantum bell.json --json      # local circuit simulation
 aksir simulate robot.aks --json     # robotics safety-envelope simulation
 ```
 
 See [examples](https://github.com/afiatana/aksir/tree/main/examples)
-and [Guard scan options](https://github.com/afiatana/aksir/blob/main/docs/guard.md).
+and [port retry rules](https://github.com/afiatana/aksir/blob/main/docs/operations.md).
+Use TypeScript or native Rust for SQLite relations and sensitive fields.
+Eligible CRUD endpoints support joined reads with `?include=parents`
+and transactional nested creates. WASM rejects sensitive fields and relations.
 
 Checker exit codes: `0` ok, `1` checker diagnostics, `2` parse/usage error.
 

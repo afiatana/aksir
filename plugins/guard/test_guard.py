@@ -24,7 +24,7 @@ class GuardTests(unittest.TestCase):
         self.manifest = self.base / "trusted.json"
 
     def guard(self, *args, code=0):
-        from aksir.guard import main
+        from aksir_guard import main
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             result = main([str(self.root), "--json", *map(str, args)])
@@ -34,7 +34,7 @@ class GuardTests(unittest.TestCase):
         return report
 
     def test_cli_inventory_is_not_a_malware_verdict(self):
-        result = subprocess.run([sys.executable, "-B", "-m", "aksir", "guard",
+        result = subprocess.run([sys.executable, "-B", "-m", "aksir_guard",
                                  str(self.root), "--json"], capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
@@ -101,7 +101,7 @@ class GuardTests(unittest.TestCase):
         self.guard(code=2)
 
     def test_defender_inventory_and_fail_closed(self):
-        with patch("aksir.guard._defender_path", return_value=Path("trusted/MpCmdRun.exe"), create=True):
+        with patch("aksir_guard._defender_path", return_value=Path("trusted/MpCmdRun.exe"), create=True):
             for status, result, code in [(0,"no_detection",0), (2,"alert_or_error",2), (5,"failed",2)]:
                 with patch("subprocess.run", return_value=subprocess.CompletedProcess([],status,b"",b"")) as run:
                     report = self.guard("--engine","defender",code=code)
@@ -127,7 +127,7 @@ class GuardTests(unittest.TestCase):
             self.page.unlink()
             return subprocess.CompletedProcess(cmd, 0, b"Scanned files: 1\nInfected files: 0\n", b"")
 
-        with patch("aksir.guard._scanner", return_value=sys.executable), \
+        with patch("aksir_guard._scanner", return_value=sys.executable), \
                 patch("subprocess.run", side_effect=scan):
             report = self.guard("--engine", "clamav", "--write-manifest", self.manifest, code=2)
         self.assertEqual(report["malware"], "incomplete")
@@ -143,7 +143,7 @@ class GuardTests(unittest.TestCase):
             (1, b"index.html: Test FOUND\n", 1, "alert"),
             (2, b"database unavailable", 2, "failed"),
         ]:
-            with self.subTest(verdict=verdict), patch("aksir.guard._scanner", return_value=sys.executable), \
+            with self.subTest(verdict=verdict), patch("aksir_guard._scanner", return_value=sys.executable), \
                     patch("subprocess.run", return_value=subprocess.CompletedProcess([], rc, output, b"")):
                 result = self.guard("--engine", "clamav", "--write-manifest", self.manifest, code=code)
                 self.assertEqual(result["malware"], verdict)
@@ -152,7 +152,7 @@ class GuardTests(unittest.TestCase):
                     self.manifest.unlink()
 
     def test_timeout_blocks_baseline_creation(self):
-        with patch("aksir.guard._scanner", return_value=sys.executable), \
+        with patch("aksir_guard._scanner", return_value=sys.executable), \
                 patch("subprocess.run", side_effect=subprocess.TimeoutExpired("clamscan", 120)):
             report = self.guard("--engine", "clamav", "--write-manifest", self.manifest, code=2)
         self.assertEqual(report["malware"], "timeout")

@@ -1,11 +1,15 @@
 # Aksir — guide for LLM agents
 
 Alpha CRUD compiler. Edit ONE graph. Outputs TS, Rust or WASM,
-HTML, OpenAPI, MCP and client. Static budgets. No relations.
+HTML, OpenAPI, MCP and client.
+SQLite FK: customerId: Customer (or Customer?) points to Customer.id uuid.
+GET ?include=parents adds $related. POST accepts parent objects (4 levels).
+Plain routes only, matching roles or public parent.
+WASM rejects secret/pii fields and FKs (AKS-TARGET-002). Use TS/Rust.
 Robotics is simulation only. For ambiguous GETs use via.
 Never send id in create/update bodies. q searches public str fields.
 
-## File rules (strict: unknown = error, never ignored)
+## File rules
 
 - First line exactly `aksir 1`. One node per line. `#` starts a comment line.
 - Exactly one `app`. Names [A-Za-z_][A-Za-z0-9_]*, unique, not
@@ -94,12 +98,10 @@ port chargePayment POST https://payments.example.com/charge <- Receipt -> Receip
 ui productsPage /products list Product fields { name, price } cap { api.read }
 ```
 
-Handler validates, calls port (public fields only), then writes;
-failure = 502, no partial write; reply merged under `port`.
-Env override AKSIR_PORT_CHARGE_PAYMENT_URL. Rust http ports only;
-WASM rejects port calls.
+Non-GET ports require Idempotency-Key. Reuse per operation. On 409/502
+reconcile before retrying. Rust HTTP(S) needs curl. WASM rejects ports.
 
-## Custom logic fn (escape hatch, TS target only)
+## fn (TS only)
 
 ```aks
 aksir 1
@@ -156,8 +158,6 @@ aksir build app.aks --out dist  # TS default | --target rust|wasm
 aksir patch app.aks change.patch.json --out app2.aks
 aksir explain app.aks [api.listProducts] --json
 aksir simulate robot.aks --missing-at 5 --json
-aksir guard dist --verify trusted.json --json
-aksir quantum examples/bell.json --json
 aksir mcp  # stdio MCP: llms/check/budget/patch/explain/build
 ```
 Build fails on errors.

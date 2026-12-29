@@ -83,7 +83,12 @@ def _edges_out(graph: Graph, node: Node) -> list[dict]:
     def add(rel: str, target: str | None):
         if target:
             edges.append({"rel": rel, "node": target})
-    if node.kind == "api":
+    if node.kind == "entity":
+        for name, field in p["fields"].items():
+            ref = field["type"].removesuffix("?")
+            if "entity." + ref in graph.nodes:
+                add("references." + name, "entity." + ref)
+    elif node.kind == "api":
         add("input", _entity_ref(p.get("input")))
         add("output", _entity_ref(p.get("output")))
         if p.get("uses"):

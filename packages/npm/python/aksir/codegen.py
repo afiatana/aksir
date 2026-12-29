@@ -22,7 +22,9 @@ import re
 
 from .interop import emit_interop
 from .parser import Graph
-from .operations import required_fields
+from .operations import (MAX_NESTING, required_fields, mutating_port,
+                         nested_routes, parent_routes)
+from . import port_runtime
 
 _SQL_TYPES = {"uuid": "TEXT", "str": "TEXT", "money": "REAL",
               "int": "INTEGER", "float": "REAL", "bool": "INTEGER",
@@ -103,6 +105,12 @@ def _entity_model(graph: Graph) -> dict:
                 "optional": f["type"].endswith("?"),
                 "sql": _SQL_TYPES.get(_base_type(f["type"]), "TEXT"),
             }
+            ref = f["type"].removesuffix("?")
+            if ref[:1].isupper() and f"entity.{ref}" in graph.nodes:
+                nullability = "" if f["type"].endswith("?") else " NOT NULL"
+                fields[fname].update(
+                    reference=ref, type="uuid",
+                    sql=f'TEXT{nullability} REFERENCES {sql_ident(ref.lower())}("id") ON DELETE RESTRICT')
         model[ent.name] = {"required": required_fields(ent), "table": ent.name.lower(), "fields": fields,
                            "public_fields": [k for k, v in fields.items()
                                              if v["label"] not in ("secret", "pii")]}
@@ -212,6 +220,8 @@ return other.some(t=>ctEq(m[1],t))?403:401;
 def _type_check_js(fname: str, spec: dict) -> str:
     """JS boolean expression: value v has the declared type."""
     t = spec["type"]
+    if spec.get("reference"):
+        return f'typeof v==="string"&&{_UUID_JS}.test(v)'
     if t == "str":
         lo, hi = spec["bounds"] or (0, 10**9)
         return (f'typeof v==="string"&&v.length>={lo}&&v.length<={hi}')
@@ -339,13 +349,80 @@ _PAGINATION_JS = (
 
 
 
+def joined_select(graph, model, api, ent):
+    """Return a single SQL query with visible direct parents, or no expansion.
+
+    The derived table keeps paging and search scoped to child columns. SQL
+    identifiers and JSON keys come exclusively from checked graph identifiers.
+    """
+    parents = parent_routes(graph, api)
+    if not parents:
+        return None
+    joins, related = [], []
+    for index, (field, route) in enumerate(parents.items()):
+        parent = model[route.props["output"].strip("[]")]
+        alias = f"p{index}"
+        joins.append(f'LEFT JOIN {sql_ident(parent["table"])} {alias} '
+                     f'ON {alias}.id=c.{sql_ident(field)}')
+        values = []
+        for key in parent["public_fields"]:
+            value = f'{alias}.{sql_ident(key)}'
+            kind = parent["fields"][key]["type"]
+            if kind == "bool":
+                value = f"json(CASE {value} WHEN 1 THEN 'true' WHEN 0 THEN 'false' END)"
+            elif kind == "list":
+                value = f"json({value})"
+            values.extend([f"'{key}'", value])
+        item = f'json_object({",".join(values)})'
+        related.extend([f"'{field}'", f'json(CASE WHEN {alias}.id IS NOT NULL THEN {item} END)'])
+    cols = ",".join(sql_ident(k) for k in ent["public_fields"])
+    child = ",".join("c." + sql_ident(k) for k in ent["public_fields"])
+    return (f'SELECT {cols},"$related" FROM (SELECT c.rowid AS "$rid",{child},'
+            f'json_object({",".join(related)}) AS "$related" '
+            f'FROM {sql_ident(ent["table"])} c {" ".join(joins)})')
+
+
+def insert_sql(ent):
+    cols = ",".join(sql_ident(key) for key in ent["fields"])
+    marks = ",".join("?" * len(ent["fields"]))
+    return f'INSERT INTO {sql_ident(ent["table"])}({cols})VALUES({marks})'
+
+
+def dependent_queries(model, parent):
+    """Check known delete conflicts before invoking a side-effecting port."""
+    for child in model.values():
+        for name, field in child["fields"].items():
+            if field.get("reference", "").lower() == parent["table"]:
+                yield f'SELECT 1 FROM {sql_ident(child["table"])} WHERE {sql_ident(name)}=? LIMIT 1'
+
+
+def relation_sql(model):
+    """DDL and startup invariants shared by both SQLite backends."""
+    for ent in model.values():
+        table = ent["table"]
+        for field, spec in ent["fields"].items():
+            if not spec.get("reference"):
+                continue
+            parent = spec["reference"].lower()
+            index = sql_ident(f"aksir_fk_{len(table)}_{table}_{field}")
+            create = f'CREATE INDEX IF NOT EXISTS {index} ON {sql_ident(table)}({sql_ident(field)})'
+            # ADD COLUMN cannot change an existing plain column into an FK.
+            # Refuse incompatible old schemas rather than silently weakening them.
+            check = (f"""SELECT 1 FROM pragma_foreign_key_list('{table}')
+                      WHERE "from"='{field}' AND "table"='{parent}' AND "to"='id'
+                      AND on_delete='RESTRICT' AND EXISTS (
+                      SELECT 1 FROM pragma_table_info('{table}') WHERE name='{field}'
+                      AND "notnull"={int(not spec["optional"])})""")
+            yield create, check, f"migrate {table}.{field} to reference {parent}.id before startup"
+
+
 def _migration_js(model: dict) -> str:
     """Additive migration: create missing tables, add missing columns.
 
     Adding a field to an entity must not crash a server reading an
     older database; new columns arrive nullable, old rows read null.
     """
-    stmts = ['db.exec("BEGIN IMMEDIATE");try{']
+    stmts = ['db.exec("PRAGMA foreign_keys=ON;BEGIN IMMEDIATE");try{']
     for ent in model.values():
         cols = ",".join(f'{sql_ident(f)} {spec["sql"]}' +
                         (" PRIMARY KEY NOT NULL" if f == "id" else "")
@@ -372,6 +449,11 @@ def _migration_js(model: dict) -> str:
                 f'if(db.prepare({js_str(bad)}).get())throw Error("empty id during migration");'
                 f'if(!db.prepare({js_str(pragma)}).all().some(c=>c.name==="id"&&c.pk))'
                 f'db.exec({js_str(index)});')
+    for create, check, message in relation_sql(model):
+        stmts.append(f'if(!db.prepare({js_str(check)}).get())throw Error({js_str(message)});'
+                     f'db.exec({js_str(create)});')
+    if any(relation_sql(model)):
+        stmts.append('if(db.prepare("PRAGMA foreign_key_check").get())throw Error("orphaned reference");')
     stmts.append('db.exec("COMMIT");}catch(err){db.exec("ROLLBACK");throw err;}')
     return "".join(stmts)
 
@@ -379,9 +461,10 @@ def _migration_js(model: dict) -> str:
 def _port_call_js(port, created_expr: str | None) -> str:
     """fetch() the port; on any failure answer 502 (no partial write)."""
     has_body = port.props["method"] not in ("GET", "DELETE")
-    opts = [f'method:{js_str(port.props["method"])}']
+    opts = [f'method:{js_str(port.props["method"])}', 'redirect:"error"']
+    if port.props["method"] != "GET":
+        opts.append('headers:{"content-type":"application/json","Idempotency-Key":portKey}')
     if created_expr is not None and has_body:
-        opts.append('headers:{"content-type":"application/json"}')
         opts.append(f'body:JSON.stringify({created_expr})')
     opts.append(f'signal:AbortSignal.timeout({port_timeout_ms(port)})')
     return (
@@ -512,6 +595,32 @@ def response_headers(pages) -> dict:
             "permissions-policy": "camera=(), microphone=(), geolocation=()"}
 
 
+def _nested_js(graph, model):
+    """Synchronous inserts share the root request's database and transaction."""
+    helpers = []
+    for name, api in nested_routes(graph).items():
+        ent = model[api.props["input"]]
+        parts = [f"function insert_{name}(db,b,depth){{",
+                 'const send=(status,problem)=>{throw Object.assign(Error(problem.error),{problem});};',
+                 f'if(depth>{MAX_NESTING})return send(422,{{error:"nested create too deep"}});']
+        for field, route in parent_routes(graph, api).items():
+            val = f"b[{js_str(field)}]"
+            parts.append(f'if({val}!==null&&typeof {val}==="object"&&!Array.isArray({val}))'
+                         f'{val}=insert_{route.name}(db,{val},depth+1).id;')
+        private = [k for k in ent["fields"] if k not in ent["public_fields"]]
+        if private:
+            parts.append(f'if(depth&&Object.keys(b).some(k=>{json.dumps(private)}.includes(k)))'
+                         'return send(422,{error:"private nested field"});')
+        parts.extend(_validate_js(ent))
+        args = ",".join(_bind_js(k, spec) for k, spec in ent["fields"].items())
+        public = ",".join(f'{js_str(k)}:{_pub_js(k,ent["fields"][k])}' for k in ent["public_fields"])
+        parts.extend(['const id=randomUUID();',
+                      f'db.prepare({js_str(insert_sql(ent))}).run({args});',
+                      f'return {{{public}}};}}'])
+        helpers.append("\n".join(parts))
+    return "\n".join(helpers)
+
+
 def _handlers_js(graph: Graph, model: dict) -> list[str]:
     handlers = []
     # Literal routes before {id} routes so /products/search is not
@@ -530,9 +639,50 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
         cond, extract = _route_match_js(api)
         guard = _auth_guard_js(api)
         port = port_for(graph, api)
+        guarded = mutating_port(graph, api)
+        reserve = ""
+        if guarded:
+            if method == "GET":
+                raise ValueError("GET cannot invoke a mutating port")
+            payload = "{}" if method == "DELETE" else "b"
+            reserve = (f'const portKey=reservePort(db,req,actor,{js_str(api.id+"."+port.id)},{payload},send);'
+                       'if(!portKey)return;')
         fnn = fn_for(graph, api)
         single = "{id}" in api.props["path"]
+        if method == "POST" and parent_routes(graph, api):
+            handlers.append(f"""
+if({cond}){{{guard}
+  const b=await readBody(req,res);
+  if(b===null)return;
+  db.exec("BEGIN IMMEDIATE");
+  let created;
+  try{{
+    created=insert_{api.name}(db,b,0);
+    db.exec("COMMIT");
+  }}catch(e){{
+    db.exec("ROLLBACK");
+    if(e.problem)return send(422,e.problem);
+    throw e;
+  }}
+  return send(201,created);
+}}""")
+            continue
+        if method == "GET":
+            joined = joined_select(graph, model, api, ent)
+            guard += ('const expand=url.searchParams.getAll("include");'
+                      'if(expand.length&&(expand.length!==1||expand[0]!=="parents"'
+                      + ('' if joined else '||true') + '))return send(422,{error:"invalid include"});')
+            fixes = _row_fix_js(ent)
+            if joined:
+                fixes += 'if(expand.length)for(const r of rows)r.$related=JSON.parse(r.$related);'
+            def query_sql(tail=""):
+                plain = js_str(select + tail)
+                if not joined:
+                    return plain
+                return f'(expand.length?{js_str(joined + tail)}:{plain})'
         if method == "GET" and not single:
+            order = ('(expand.length?\' ORDER BY "$rid"\':" ORDER BY rowid")'
+                     if joined else '" ORDER BY rowid"')
             count = f'SELECT COUNT(*) AS n FROM {sql_ident(ent["table"])}'
             page = (f'{_PAGINATION_JS}'
                     'const q=url.searchParams.get("q")??"";'
@@ -540,8 +690,8 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                     f'const filter=q?{js_str(search_clause(ent, "?"))}:"";'
                     f'const args=q?Array({len(search_columns(ent))}).fill(q):[];'
                     f'const total=cached(db,{js_str(count)}+filter).get(...args).n;'
-                    f'const rows=cached(db,{js_str(select)}+filter+" ORDER BY rowid LIMIT ? OFFSET ?")'
-                    f'.all(...args,limit,offset);' + _row_fix_js(ent))
+                    f'const rows=cached(db,{query_sql()}+filter+{order}+" LIMIT ? OFFSET ?")'
+                    f'.all(...args,limit,offset);' + fixes)
             if fnn is not None:
                 data = "fnRes" if fnn.props.get("output") else "rows"
                 handlers.append(
@@ -558,7 +708,7 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                     f'return send(200,{{data:rows,total,limit,offset,'
                     f'port:portRes}});}}')
         elif method == "GET":
-            where = select + f' WHERE {sql_ident("id")}=?'
+            where = query_sql(' WHERE "id"=?')
             if fnn is not None:
                 tail = (_fn_call_js(graph, model, api, fnn, "row", ent)
                         + ('return send(200,{...row,...fnRes,id:row.id});}'
@@ -571,9 +721,9 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                 tail = 'return send(200,row);}'
             handlers.append(
                 f'if({cond}){{{guard}{extract}{_id_check_js(ent)}'
-                f'const row=db.prepare({js_str(where)}).get(id);'
+                f'const row=db.prepare({where}).get(id);'
                 f'if(!row)return send(404,{{error:"not found"}});'
-                f'const rows=[row];{_row_fix_js(ent)}' + tail)
+                f'const rows=[row];{fixes}' + tail)
         elif method == "DELETE":
             delete = (f'DELETE FROM {sql_ident(ent["table"])} '
                       f'WHERE {sql_ident("id")}=?')
@@ -590,12 +740,21 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                 port_call = (f'const created={{id}};'
                              + _port_call_js(port, "created"))
                 final = '{deleted:true,port:portRes}'
+            exists_js = (f'if(!db.prepare({js_str(exists)}).get(id))'
+                         'return send(404,{error:"not found"});')
+            deletion = f'db.prepare({js_str(delete)}).run(id);'
+            done = deletion + f'return send(200,{final});'
+            if guarded:
+                for query in dependent_queries(model, ent):
+                    exists_js += (f'if(db.prepare({js_str(query)}).get(id))'
+                                  'return send(409,{error:"record still in use"});')
+                # A completed DELETE can be replayed after the row is gone.
+                exists_js = ('if(!db.prepare("SELECT 1 FROM _aksir_port_keys WHERE key=?")'
+                             '.get(req.headers["idempotency-key"]??null)){'+exists_js+'}')
+                done = (f'return commitPort(db,portKey,200,()=>{{{deletion}return {final};}},send);')
             handlers.append(
                 f'if({cond}){{{guard}{extract}{_id_check_js(ent)}'
-                f'if(!db.prepare({js_str(exists)}).get(id))'
-                f'return send(404,{{error:"not found"}});{port_call}'
-                f'db.prepare({js_str(delete)}).run(id);'
-                f'return send(200,{final});}}')
+                f'{exists_js}{reserve}{port_call}{done}}}')
         else:  # POST create, PUT full update, PATCH partial update
             partial = method == "PATCH"
             body = "".join(_validate_js(ent, partial=partial))
@@ -615,10 +774,7 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                 return _bind_js(f, ent["fields"][f])
             if method == "POST":
                 all_fields = list(ent["fields"])
-                cols = ",".join(sql_ident(f) for f in all_fields)
-                marks = ",".join("?" * len(all_fields))
-                write = (f'INSERT INTO {sql_ident(ent["table"])}({cols})'
-                         f'VALUES({marks})')
+                write = insert_sql(ent)
                 vals = ",".join(bind(f) for f in all_fields)
                 pre = 'const id=randomUUID();'
                 status = 201
@@ -690,6 +846,17 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                                  f'const rows=[row];{_row_fix_js(ent)}')
             else:
                 write_js = f'db.prepare({js_str(write)}).run({vals});'
+            done = write_js + f'return send({status},{created});'
+            if guarded:
+                # Check references before making an irreversible external call.
+                for name, field in ent["fields"].items():
+                    if field.get("reference"):
+                        lookup = f'SELECT 1 FROM {sql_ident(field["reference"].lower())} WHERE id=?'
+                        value = f'b[{js_str(name)}]'
+                        body += (f'if({value}!=null&&!db.prepare({js_str(lookup)}).get({value}))'
+                                 'return send(409,{error:"related record missing"});')
+                done = (f'return commitPort(db,portKey,{status},()=>{{{write_js}'
+                        f'return {created};}},send);')
             handlers.append(
                 f'if({cond}){{{guard}'
                 + (pre if method != "POST" else "")
@@ -697,8 +864,7 @@ def _handlers_js(graph: Graph, model: dict) -> list[str]:
                 f'if(b===null)return;'
                 f'{body}'
                 + (pre if method == "POST" else "")
-                + f'{port_call}{write_js}'
-                f'return send({status},{created});}}')
+                + f'{reserve}{port_call}{done}}}')
     return handlers
 
 
@@ -713,19 +879,24 @@ def ui_pages(graph: Graph, model: dict) -> list[tuple[str, str, str]]:
 
 def _database_runtime(graph: Graph, model: dict) -> str:
     """Default shared database, or opt-in private databases for a small roster."""
+    migration = _migration_js(model)
+    if any(mutating_port(graph, api) for api in graph.by_kind("api")):
+        migration += ('if(!db.prepare("PRAGMA database_list").get().file)'
+                      'throw Error("Mutating ports require persistent SQLite");'
+                      f'db.exec({js_str(port_runtime.LEDGER)});')
     protected = bool(graph.by_kind("api")) and all(auth_roles(api) for api in graph.by_kind("api"))
     if not protected:
         return f"""
 if(process.env.AKSIR_USERS_FILE!==undefined)throw Error("Private mode requires auth on every API");
 const db = new DatabaseSync(process.env.AKSIR_DB ?? "aksir.db");
-{_migration_js(model)}
+{migration}
 const sharedDB=db;
 """
     return f"""
 const databasePath = process.env.AKSIR_DB ?? "aksir.db";
 function openDatabase(path) {{
   const db = new DatabaseSync(path);
-  {_migration_js(model)}
+  {migration}
   return db;
 }}
 const privateMode = process.env.AKSIR_USERS_FILE !== undefined;
@@ -815,6 +986,8 @@ import {{DatabaseSync}} from "node:sqlite";
 import {{randomUUID,createHash,timingSafeEqual}} from "node:crypto";
 import {{readFileSync}} from "node:fs";
 {_database_runtime(graph, model)}
+{_nested_js(graph, model)}
+{port_runtime.RUNTIME if any(mutating_port(graph, a) for a in graph.by_kind("api")) else ""}
 {_auth_runtime_js(graph)}
 // Only list templates are cached. Filter values are SQL parameters.
 const statements=new WeakMap();
@@ -860,7 +1033,10 @@ if(req.method==="GET"&&Object.prototype.hasOwnProperty.call(PAGES,url.pathname))
 return send(200,PAGES[url.pathname],"text/html");
 {handlers}
 send(404,{{error:"not found"}});
-}}catch(e){{send(500,{{error:"internal error"}});}}
+}}catch(e){{
+  if(e.errcode===787 || (e.errcode===1811 && e.message.includes("FOREIGN KEY")))return send(409,{{error:"related record missing or still in use"}});
+  send(500,{{error:"internal error"}});
+}}
 }}).listen(Number(process.env.PORT??8787),()=>console.log({js_str("aksir app graph " + graph.hash)}));
 """
 

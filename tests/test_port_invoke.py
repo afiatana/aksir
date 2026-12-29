@@ -7,6 +7,10 @@ with no partial write.
 """
 
 import json
+import sqlite3
+import ssl
+from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 import os
 import pathlib
 import shutil
@@ -37,6 +41,7 @@ def free_port():
 class MockPort:
     def __init__(self, status=200):
         self.received = []
+        self.keys = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -44,6 +49,10 @@ class MockPort:
                 body = self.rfile.read(
                     int(self.headers.get("content-length", 0)))
                 outer.received.append(json.loads(body or b"{}"))
+                outer.keys.append(self.headers.get("Idempotency-Key"))
+                if status is None:
+                    self.close_connection = True
+                    return
                 payload = json.dumps(
                     {"charged": True, "ref": "pay-1"}).encode()
                 self.send_response(status)
@@ -66,12 +75,15 @@ class MockPort:
 
     def __exit__(self, *exc):
         self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
 
 
-def post(url, payload):
+def post(url, payload, key="order-2026-001", token="local-test", method="POST"):
     req = urllib.request.Request(
-        url, data=json.dumps(payload).encode(),
-        headers={"content-type": "application/json", "authorization": "Bearer local-test"}, method="POST")
+        url, data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"content-type": "application/json", "authorization": f"Bearer {token}",
+                 **({"Idempotency-Key":key} if key else {})}, method=method)
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status, json.loads(resp.read())
@@ -110,6 +122,52 @@ class TypeScriptPortInvokeTest(unittest.TestCase):
         self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port
+
+    def test_idempotent_checkout(self):
+        with server_dir(self) as tmp, MockPort() as mock:
+            port = self.run_server(tmp, mock.url)
+            url = f"http://127.0.0.1:{port}/checkout"
+            payload = {"total":42,"status":"new"}
+            for bad in (None, "two keys", "x"*129):
+                self.assertEqual(post(url, payload, bad)[0], 422)
+            self.assertEqual(mock.received, [])
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda _: post(url, payload), range(4)))
+            first = next(r for r in results if r[0] == 201)
+            self.assertTrue(all(r == first or r[0] == 409 for r in results))
+            self.assertEqual(post(url, {"status":"new","total":42}), first)
+            self.assertEqual(post(url, {**payload,"total":43})[0],409)
+            other = self.run_server(tmp, mock.url)
+            self.assertEqual(post(f"http://127.0.0.1:{other}/checkout",payload), first)
+            self.assertEqual(mock.keys, ["order-2026-001"])
+            with closing(sqlite3.connect(pathlib.Path(tmp)/"test.db")) as db:
+                self.assertEqual(db.execute("SELECT id FROM receipt").fetchall(), [(first[1]["id"],)])
+            self.assertEqual(post(url, payload, "order-2026-002")[0],201)
+            self.assertEqual(len(mock.received),2)
+
+    def test_local_rollback_does_not_release_key(self):
+        with server_dir(self) as tmp, MockPort() as mock:
+            port = self.run_server(tmp, mock.url)
+            url = f"http://127.0.0.1:{port}/checkout"
+            payload = {"total":9,"status":"new"}
+            with closing(sqlite3.connect(pathlib.Path(tmp)/"test.db")) as db:
+                db.execute("CREATE TRIGGER fail_cache BEFORE UPDATE ON _aksir_port_keys "
+                           "BEGIN SELECT RAISE(ABORT,'cache unavailable'); END")
+                self.assertEqual(post(url, payload)[0],500)
+                self.assertEqual(db.execute("SELECT count(*) FROM receipt").fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT result FROM _aksir_port_keys").fetchall(),[(None,)])
+                self.assertEqual(post(url, payload)[0],409)
+                self.assertEqual(mock.keys, ["order-2026-001"])
+
+    def test_lost_port_response_never_reissues_charge(self):
+        with server_dir(self) as tmp, MockPort(None) as mock:
+            payload = {"total":9,"status":"new"}
+            for expected in (502,409):
+                port = self.run_server(tmp, mock.url)
+                self.assertEqual(post(f"http://127.0.0.1:{port}/checkout",payload)[0],expected)
+            self.assertEqual(mock.keys, ["order-2026-001"])
+            with closing(sqlite3.connect(pathlib.Path(tmp)/"test.db")) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM receipt").fetchone(), (0,))
 
     def test_handler_calls_port_and_merges_response(self):
         with server_dir(self) as tmp, MockPort() as mock:
@@ -167,29 +225,39 @@ class RustPortInvokeTest(unittest.TestCase):
             self.assertEqual(body["port"], {"charged": True, "ref": "pay-1"})
             self.assertEqual(len(mock.received), 1)
 
-    def test_https_port_is_502_not_crash(self):
-        # Example port URL is https; without env override the zero-crate
-        # Rust target must answer a clean 502.
-        with server_dir(self) as tmp:
+            self.assertEqual(post(f"http://127.0.0.1:{port}/checkout",
+                                  {"total":42,"status":"new"})[0],409)
+            self.assertEqual(mock.keys, ["order-2026-001"])
+
+    def test_https_verified_ca_and_untrusted_rejected(self):
+        with server_dir(self) as tmp, MockPort() as mock:
+            cert = pathlib.Path(tmp)/"ca.pem"
+            key = pathlib.Path(tmp)/"key.pem"
+            subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                            "-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1",
+                            "-keyout",str(key),"-out",str(cert)],check=True,capture_output=True)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(cert,key)
+            mock.server.socket = context.wrap_socket(mock.server.socket,server_side=True)
             build_rust(payments_graph(), tmp)
-            subprocess.run(
-                [RUSTC, "-O", "main.rs", "-C",
-                 "link-arg=/lib/x86_64-linux-gnu/libsqlite3.so.0",
-                 "-o", "app"], cwd=tmp, check=True,
-                capture_output=True, timeout=180)
-            port = free_port()
-            env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
-                   "AKSIR_DB": str(pathlib.Path(tmp) / "test.db")}
-            env.pop("AKSIR_PORT_CHARGE_PAYMENT_URL", None)
-            proc = subprocess.Popen(
-                [str(pathlib.Path(tmp) / "app")], cwd=tmp, env=env,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.addCleanup(stop_server, proc)
-            wait_up(port, proc)
-            code, body = post(f"http://127.0.0.1:{port}/checkout",
-                              {"total": 42, "status": "new"})
-            self.assertEqual(code, 502)
-            self.assertIn("chargePayment", body["error"])
+            subprocess.run([RUSTC,"main.rs","-C","link-arg=/lib/x86_64-linux-gnu/libsqlite3.so.0",
+                            "-o","app"],cwd=tmp,check=True,timeout=180)
+            for trusted, status in [(False,502),(True,201)]:
+                port = free_port()
+                env = {**os.environ,"AKSIR_TOKEN_ADMIN":"local-test","PORT":str(port),
+                       "AKSIR_DB":str(pathlib.Path(tmp)/"test.db"),
+                       "AKSIR_PORT_CHARGE_PAYMENT_URL":mock.url.replace("http:","https:")}
+                if trusted:
+                    env["AKSIR_CA_BUNDLE"] = str(cert)
+                proc = subprocess.Popen(["./app"],cwd=tmp,env=env,stdout=subprocess.DEVNULL)
+                self.addCleanup(stop_server,proc)
+                wait_up(port,proc)
+                url = f"http://127.0.0.1:{port}/checkout"
+                payload = {"total":42,"status":"new"}
+                self.assertEqual(post(url,payload,str(trusted))[0],status)
+                self.assertEqual(post(url,payload,str(trusted))[0],409)
+            self.assertEqual(mock.keys,["True"])
+            self.assertEqual(mock.received[0]["total"],42)
 
 
 if __name__ == "__main__":

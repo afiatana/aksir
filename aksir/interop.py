@@ -16,7 +16,8 @@ import pathlib
 import re
 
 from . import __version__
-from .operations import required_fields, write_fields
+from .operations import (MAX_NESTING, mutating_port, nested_routes,
+                         parent_routes, required_fields, write_fields)
 from .parser import Graph, Node
 
 _JSON_TYPES = {"uuid": "string", "str": "string", "money": "number",
@@ -27,13 +28,19 @@ _PAGINATION = {
     "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50},
     "offset": {"type": "integer", "minimum": 0, "default": 0},
 }
+_INCLUDE = {"type": "string", "enum": ["parents"]}
 _ID = {"type": "string", "format": "uuid"}
+
+
+_KEY = {"type":"string","pattern":"^[a-zA-Z0-9._:-]{1,128}$"}
 
 
 def _field_schema(raw: str) -> dict:
     t = raw.removesuffix("?")
     schema: dict = {"type": _JSON_TYPES.get(t, "string")}
-    if t.startswith("["):
+    if t[:1].isupper():
+        schema.update(format="uuid", **{"x-aksir-reference":t+".id"})
+    elif t.startswith("["):
         schema = {"type": "array", "items": _field_schema(t[1:-1])}
     elif t.startswith("enum("):
         schema["enum"] = t[5:-1].split("|")
@@ -74,15 +81,36 @@ def _schema(entity: Node, method: str | None = None) -> dict:
     return schema
 
 
-def _body(node: Node, entities: dict) -> dict | None:
+def _body(graph: Graph, node: Node, entities: dict, definitions=None) -> dict | None:
     name = (node.props.get("input") or "").strip("[]?")
     if name not in entities:
         return None
     method = node.props["method"] if node.kind == "api" else None
-    return _schema(entities[name], method)
+    if method != "POST":
+        return _schema(entities[name], method)
+    # Name schemas by route and depth to bound cycles and shared subgraphs.
+    local = definitions is None
+    defs = {} if local else definitions
+    prefix = "#/$defs/" if local else "#/components/schemas/"
+
+    def create(route, depth):
+        schema = _schema(entities[route.props["input"]], "POST")
+        if depth < MAX_NESTING:
+            for field, parent in parent_routes(graph, route).items():
+                key = f"create.{parent.name}.{depth+1}"
+                if key not in defs:
+                    defs[key] = create(parent, depth+1)
+                props = schema["properties"]
+                props[field] = {"oneOf": [props[field], {"$ref": prefix + key}]}
+        return schema
+
+    schema = create(node, 0)
+    if local and defs:
+        schema["$defs"] = defs
+    return schema
 
 
-def _output(api: Node, entities: dict, *, inline: bool = False) -> dict | None:
+def _output(graph: Graph, api: Node, entities: dict, *, inline: bool = False) -> dict | None:
     if api.props["method"] == "DELETE":
         return _object({"deleted": {"type": "boolean", "const": True}})
     type_name = api.props.get("output") or ""
@@ -91,6 +119,14 @@ def _output(api: Node, entities: dict, *, inline: bool = False) -> dict | None:
         return None
     schema = (_schema(entities[name]) if inline else
               {"$ref": f"#/components/schemas/{name}"})
+    if api.props["method"] == "GET" and (parents := parent_routes(graph, api)):
+        schema = _schema(entities[name])
+        data = {}
+        for key, parent in parents.items():
+            target = parent.props["output"].strip("[]")
+            obj = _schema(entities[target]) if inline else {"$ref": f"#/components/schemas/{target}"}
+            data[key] = {"oneOf": [obj, {"type": "null"}]}
+        schema["properties"]["$related"] = _object(data)
     if type_name.startswith("["):
         return _object({"data": {"type": "array", "items": schema},
                         "total": {"type": "integer"},
@@ -107,6 +143,7 @@ def openapi(graph: Graph) -> dict:
     entities = {n.name: n for n in graph.by_kind("entity")}
     app = graph.by_kind("app")[0]
     paths: dict = {}
+    definitions = {}
     for api in graph.by_kind("api"):
         op: dict = {"operationId": api.name,
                     "x-aksir-node": api.id,
@@ -129,6 +166,9 @@ def openapi(graph: Graph) -> dict:
             op["x-aksir-auth"] = api.props["auth"]
             op["security"] = [{"bearerAuth": []}]
         params = []
+        if mutating_port(graph, api):
+            params.append({"name":"Idempotency-Key","in":"header","required":True,
+                           "schema":_KEY,"description":"Reuse the same key for one logical operation."})
         if "{id}" in api.props["path"]:
             params.append({"name": "id", "in": "path", "required": True,
                            "schema": _ID})
@@ -136,16 +176,20 @@ def openapi(graph: Graph) -> dict:
                 and (api.props.get("output") or "").startswith("["):
             params.extend({"name": k, "in": "query", "required": False, "schema": v}
                           for k, v in _PAGINATION.items())
+        if api.props["method"] == "GET" and parent_routes(graph, api):
+            params.append({"name": "include", "in": "query", "required": False, "schema": _INCLUDE})
         if params:
             op["parameters"] = params
-        body = _body(api, entities)
+        body = _body(graph, api, entities, definitions)
         if body:
             op["requestBody"] = {"required": True, "content": _content(body)}
-        out = _output(api, entities)
+        out = _output(graph, api, entities)
         code = "201" if api.props["method"] == "POST" else "200"
         op["responses"] = {code: {"description": "ok", **(
             {"content": _content(out)} if out else {})}}
         errors = {"422": "invalid id, pagination or body", "500": "internal error"}
+        if api.props["method"] != "GET":
+            errors["409"] = "reference conflict or conflicting operation"
         if "{id}" in api.props["path"]:
             errors["404"] = "no such id"
         if body:
@@ -163,6 +207,7 @@ def openapi(graph: Graph) -> dict:
         paths.setdefault(api.props["path"], {})[api.props["method"].lower()] = op
     components: dict = {"schemas": {name: _schema(ent)
                                     for name, ent in entities.items()}}
+    components["schemas"].update(definitions)
     if any(api.props.get("auth") for api in graph.by_kind("api")):
         components["securitySchemes"] = {"bearerAuth": {
             "type": "http", "scheme": "bearer",
@@ -180,15 +225,24 @@ def mcp_tools(graph: Graph) -> dict:
     tools = []
     for node in graph.by_kind("api") + graph.by_kind("port") \
             + graph.by_kind("fn"):
-        body = _body(node, entities)
+        body = _body(graph, node, entities)
         schema = body or _object({})
-        output = _output(node, entities, inline=True) if node.kind == "api" else None
+        output = _output(graph, node, entities, inline=True) if node.kind == "api" else None
         if node.kind == "api" and "{id}" in node.props.get("path", ""):
             schema = _object({"id": _ID, **({"body": body} if body else {})})
         if node.kind == "api" and node.props.get("method") == "GET" \
                 and "{id}" not in node.props.get("path", "") \
                 and (node.props.get("output") or "").startswith("["):
-            schema = _object(_PAGINATION, [])
+            schema = _object(dict(_PAGINATION), [])
+        if node.props.get("method") == "GET" and parent_routes(graph, node):
+            schema["properties"]["include"] = _INCLUDE
+        if mutating_port(graph,node):
+            data = {"idempotencyKey":_KEY}
+            if "{id}" in node.props.get("path",""):
+                data["id"] = _ID
+            if body:
+                data["body"] = body
+            schema = _object(data)
         schema["additionalProperties"] = False
         if node.kind == "fn":
             description = (f"custom logic {node.props['module']}"
@@ -213,6 +267,8 @@ def mcp_tools(graph: Graph) -> dict:
                 "export": fn.props["export"],
                 "input": fn.props.get("input"),
                 "output": fn.props.get("output")}}
+        if mutating_port(graph,node):
+            fn_meta["x-aksir-headers"] = {"Idempotency-Key":"idempotencyKey"}
         tools.append({
             "name": node.name,
             "description": description,
@@ -244,6 +300,7 @@ export interface AksirOptions {
   baseUrl?: string;
   fetch?: typeof globalThis.fetch;
   token?: string;
+  idempotencyKey?: string;
   getToken?: () => string | undefined | Promise<string | undefined>;
   limit?: number;
   offset?: number;
@@ -266,8 +323,13 @@ export class AksirError extends Error {
 }
 
 async function aksirRequest<T>(path: string, method: string, input: unknown,
-                               opts: AksirOptions = {}, external = false): Promise<T> {
+                               opts: AksirOptions = {}, external = false, keyed = false): Promise<T> {
   const headers: Record<string, string> = {};
+  if (keyed) {
+    if (!opts.idempotencyKey || !/^[a-zA-Z0-9._:-]{1,128}$/.test(opts.idempotencyKey))
+      throw new AksirError(422, "Pass one idempotencyKey per operation");
+    headers["Idempotency-Key"] = opts.idempotencyKey;
+  }
   let url = path;
   if (!external) {
     const env = (globalThis as {process?: {env?: Record<string, string>}}).process?.env;
@@ -277,7 +339,7 @@ async function aksirRequest<T>(path: string, method: string, input: unknown,
       : opts.baseUrl === undefined ? env?.AKSIR_TOKEN : undefined);
     if (token) headers.authorization = "Bearer " + token;
   }
-  const init: RequestInit = {method, headers};
+  const init: RequestInit = {method, headers, redirect:"error"};
   if (input !== undefined) {
     headers["content-type"] = "application/json";
     init.body = JSON.stringify(input);
@@ -304,6 +366,19 @@ def client_ts(graph: Graph) -> str:
             fields.append(f"{json.dumps(key)}{optional}: {_ts_type(prop)}")
         lines.append(f"export interface {name} {{ {'; '.join(fields)} }}")
     lines.append(_CLIENT)
+    nested = nested_routes(graph)
+    for route in nested.values():
+        name = route.props["input"]
+        refs = parent_routes(graph, route)
+        body_type = f"AksirWrite<{name}>"
+        if refs:
+            omit = " | ".join(json.dumps(k) for k in refs)
+            fields = []
+            for k, parent in refs.items():
+                optional = "?" if entities[name].props["fields"][k]["type"].endswith("?") else ""
+                fields.append(f'{k}{optional}: {name}["{k}"] | AksirCreate_{parent.name}')
+            body_type = f'Omit<{body_type}, {omit}> & {{ {"; ".join(fields)} }}'
+        lines.append(f"export type AksirCreate_{route.name} = {body_type};")
     for node in graph.by_kind("api") + graph.by_kind("port"):
         external = node.kind == "port"
         url = node.props["url" if external else "path"]
@@ -317,6 +392,10 @@ def client_ts(graph: Graph) -> str:
             args.append("id: string")
             before, after = url.split("{id}")
             url_expr = f"{json.dumps(before)} + encodeURIComponent(id) + {json.dumps(after)}"
+        refs = parent_routes(graph, node) if method == "GET" else {}
+        if refs:
+            parents = "; ".join(f'{k}: {p.props["output"].strip("[]")} | null' for k,p in refs.items())
+            out += f" & {{ $related?: {{ {parents} }} }}"
         if not external and method == "DELETE":
             out = "{ deleted: true }"
         elif is_list:
@@ -324,19 +403,26 @@ def client_ts(graph: Graph) -> str:
             if not external:
                 url_expr += (' + "?limit=" + (opts?.limit ?? 50) + "&offset=" + (opts?.offset ?? 0)'
                              ' + (opts?.q ? "&q=" + encodeURIComponent(opts.q) : "")')
+        if refs:
+            sep = "&" if is_list else "?"
+            url_expr += f' + (opts?.include === "parents" ? "{sep}include=parents" : "")'
         body = "undefined"
         if inp in entities:
             input_type = inp
             if not external:
                 kind = "AksirPatch" if method == "PATCH" else "AksirWrite"
-                input_type = f"{kind}<{inp}>"
+                input_type = f"AksirCreate_{node.name}" if node.name in nested else f"{kind}<{inp}>"
             args.append(f"input: {input_type}")
             body = "input"
-        args.append('opts?: Pick<AksirOptions, "fetch">' if external else "opts?: AksirOptions")
+        keyed = mutating_port(graph, node)
+        options = 'Pick<AksirOptions, "fetch">' if external else "AksirOptions"
+        if refs:
+            options += ' & { include?: "parents" }'
+        args.append(f"opts: {options} & {{ idempotencyKey: string }}" if keyed else f"opts?: {options}")
         lines.append(
             f"export async function {node.name}({', '.join(args)}): Promise<{out}> {{\n"
             f"  return aksirRequest({url_expr}, {json.dumps(method)}, {body}, "
-            f"opts{', true' if external else ''});\n}}")
+            f"opts, {json.dumps(external)}, {json.dumps(keyed)});\n}}")
     return "\n".join(lines) + "\n"
 
 

@@ -86,6 +86,22 @@ class Integration(unittest.TestCase):
         source = SHOP.replace("<- Product", "<- Other")+"entity Other { id: uuid, label: str }\n"
         self.assertIn("AKS-METHOD-002", [d["code"] for d in check(parse(source))])
 
+    def test_no_silent_wasm_data_loss(self):
+        for label in ("secret","pii"):
+            with tempfile.TemporaryDirectory() as tmp:
+                path, out = Path(tmp)/"case.aks", Path(tmp)/"app"
+                path.write_text(SHOP.replace("money secret","money "+label))
+                rc,obj = self.cli("build",str(path),"--out",str(out),"--target","wasm")
+                self.assertEqual(rc,1)
+                diag = obj["diagnostics"][0]
+                self.assertEqual(diag["code"],"AKS-TARGET-002")
+                self.assertEqual(diag["node"],"entity.Product")
+                self.assertIn("cost",diag["message"])
+                self.assertIn(label,diag["message"])
+                ret = call_tool("aksir_build", {"path":str(path),"target":"wasm","out":str(out)})
+                self.assertEqual(ret["structuredContent"]["diagnostics"],[diag])
+                self.assertFalse(out.exists())
+
     def test_port_refusal_before_wasm_output(self):
         path = EX/"shop-payments.aks"
         with tempfile.TemporaryDirectory() as tmp:

@@ -235,10 +235,14 @@ composed cpu budget along api -> port is checked against the app bound
 secret/pii fields excluded from all three. Example:
 `examples/shop-payments.aks`.
 
-Server-side invocation (implemented 28 December 2026): when an api
+Non-GET ports require an Idempotency-Key header. See
+[operation handling](operations.md) for reservations, conflicts and recovery.
+A GET API cannot use a mutating port (AKS-PORT-001).
+
+When an API
 `uses` a port, the generated handler calls the port during request
 handling, after validation and before the database insert, so a port
-failure leaves no partial write. The request body sent to the port is
+failure leaves the reservation in place without creating the business row. The request body sent to the port is
 the created object projected to public fields only - secret/pii never
 egress. Response shape: non-GET apis return
 `{ ...created, port: <port response> }` (201); GET apis return
@@ -252,14 +256,10 @@ with env `AKSIR_PORT_<PORT_NAME_SNAKE_UPPER>_URL`
 (e.g. `AKSIR_PORT_CHARGE_PAYMENT_URL`), which is also how tests point
 the handler at a local mock.
 
-Per-target limits, honestly: TypeScript uses `fetch` (http and https).
-The zero-crate Rust target speaks plain HTTP/1.1 over `TcpStream`
-(chunked responses decoded); an `https://` port there returns the
-clean 502 above - TLS would need a crate this target deliberately
-does not take. A WASM build that needs a port stops before writing files, with
-AKS-TARGET-001 naming the API. Use TS for HTTPS. Native Rust can use
-a local HTTP adapter via the port URL environment variable. An
-unsupported HTTPS call on native Rust returns 502 before insertion.
+TypeScript uses fetch for HTTP(S). Native Rust invokes the system curl
+executable with certificate verification, a timeout and a 1 MiB response
+limit. Both targets reject redirects. A WASM build that needs a port
+stops before writing files with AKS-TARGET-001 naming the API.
 
 ## Edge / robotics profile (Phase 4, implemented 27 December 2026)
 
@@ -415,8 +415,9 @@ api patchProduct PATCH /products/{id} <- Product -> Product auth { admin } cap {
 api deleteProduct DELETE /products/{id} -> Product auth { admin } cap { db.write }
 ```
 
-Example: `examples/shop-crud.aks`. Semantics, identical on the
-TypeScript, Rust, and WASM targets:
+Example: `examples/shop-crud.aks` for SQLite. Use `examples/shop-wasm.aks`
+for the memory-only target. CRUD semantics are shared by the
+TypeScript, Rust, and WASM targets for supported graphs:
 
 - `{id}` is the only path parameter (whole segment, URL-decoded;
   other `{name}` params are parse errors). Literal routes win over
@@ -427,7 +428,7 @@ TypeScript, Rust, and WASM targets:
   provided fields. Unknown fields and empty patches return `422`.
   SQLite PUT and PATCH omit absent secret and pii fields from SET.
   An explicit null clears a sensitive column. Neither label is returned.
-  WASM stores only the public projection in memory. DELETE
+  WASM rejects graphs containing these fields. DELETE
   answers `200 {"deleted": true}` (chosen over 204 so generated
   clients always parse JSON); deleting a missing row is `404`.
   Auth applies exactly as on POST.
@@ -444,8 +445,17 @@ TypeScript, Rust, and WASM targets:
   parameters and the envelope schema; MCP tool schemas carry
   `id`/`limit`/`offset`; `client.ts` gets `id` arguments,
   `Page<T>` list returns, and limit/offset options.
-- Not in scope yet: relations/foreign keys, other path parameters, custom sorting and complex filters. WASM storage stays in-memory; secret fields are validated
-  on update there but, as before, never stored in the module.
+- SQLite references such as `customerId: Customer` use the parent UUID.
+  The optional form `customerId: Customer?` also accepts null. The parent
+  ID must be visible and non-nullable. The checker rejects a sensitive
+  reference or an invalid parent ID with AKS-REL-001. SQLite enforces
+  foreign keys and indexes child columns. Missing parents and restricted
+  deletes return 409. Eligible list and single GET routes support
+  `?include=parents` through a SQL LEFT JOIN. Plain POST accepts parent
+  objects up to four levels deep in one transaction. See
+  [relationship rules](operations.md) for permissions and exclusions.
+- WASM rejects secret, pii and reference fields with AKS-TARGET-002 before
+  writing any output. Use examples/shop-wasm.aks for a compatible graph.
 
 ## Custom-logic escape hatch (implemented 28 December 2026)
 

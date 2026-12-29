@@ -88,7 +88,7 @@ class RustTargetTest(unittest.TestCase):
 class WasmTargetTest(unittest.TestCase):
     def test_wasm_target_emits_module_and_host(self):
         from aksir.codegen_wasm import build_wasm
-        graph = parse((EXAMPLES / "shop.aks").read_text(encoding="utf-8"))
+        graph = parse((EXAMPLES / "shop-wasm.aks").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as tmp:
             files = build_wasm(graph, tmp)
             self.assertEqual(files[:4], ["main.rs", "host.mjs",

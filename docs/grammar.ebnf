@@ -221,3 +221,8 @@ unit            = letter , { letter | "/" } ;
      Entity (same), DELETE no input                  (AKS-METHOD-002,
                                                         AKS-CAP-001)
 *)
+
+(* EntityName fields store a UUID reference to EntityName.id in SQLite.
+   EntityName? allows NULL. A referenced id must be a visible uuid.
+   WASM does not support references or secret/PII fields.
+   A mutating port requires Idempotency-Key in HTTP requests. *)

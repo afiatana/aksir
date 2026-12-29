@@ -1,0 +1,15 @@
+aksir 1
+app orders
+entity Customer { id: uuid, name: str(1..80) }
+entity Order { id: uuid, customerId: Customer, total: money }
+entity Line { id: uuid, orderId: Order, sku: str(1..40), quantity: int }
+api customers GET /customers -> [Customer] cap { db.read }
+api addCustomer POST /customers <- Customer -> Customer auth { admin } cap { db.write }
+api removeCustomer DELETE /customers/{id} -> Customer auth { admin } cap { db.write }
+api orders GET /orders -> [Order] cap { db.read }
+api addOrder POST /orders <- Order -> Order auth { admin } cap { db.write }
+api changeOrder PATCH /orders/{id} <- Order -> Order auth { admin } cap { db.write }
+api removeOrder DELETE /orders/{id} -> Order auth { admin } cap { db.write }
+api lines GET /lines -> [Line] cap { db.read }
+api addLine POST /lines <- Line -> Line auth { admin } cap { db.write }
+ui orderList /orders list Order fields { customerId, total } form addOrder cap { api.read, api.write }

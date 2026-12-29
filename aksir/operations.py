@@ -68,7 +68,66 @@ class UnsupportedOperation(ValueError):
     def __init__(self, api: Node, target: str, port: str):
         message = f"{target} does not support the port {port} required by {api.id}"
         super().__init__(message)
-        fix = "use --target ts for HTTP(S) ports"
+        fix = "use --target ts or --target rust for HTTP(S) ports"
         self.diagnostic = {"code": "AKS-TARGET-001", "node": api.id,
                            "line": api.line, "message": message, "rule": message,
                            "repair": fix, "hint": fix}
+
+
+def mutating_port(graph: Graph, node: Node) -> bool:
+    port = node if node.kind == "port" else graph.nodes.get("port." + (node.props.get("uses") or ""))
+    return bool(port and port.props["method"] != "GET")
+
+
+class UnsupportedField(ValueError):
+    def __init__(self, entity: Node, field: str, reason: str):
+        message = f"wasm cannot persist {entity.name}.{field} ({reason})"
+        super().__init__(message)
+        fix = "build with --target ts or --target rust to enforce SQLite storage"
+        self.diagnostic = {"code": "AKS-TARGET-002", "node": entity.id,
+                           "line": entity.line, "message": message, "rule": message,
+                           "repair": fix, "hint": fix}
+
+
+MAX_NESTING = 4
+
+
+def parent_routes(graph: Graph, api: Node) -> dict[str, Node]:
+    """Allow only ordinary CRUD operations with compatible permissions.
+
+    A protected route can reuse a public parent or the exact same role set.
+    Requiring a plain route on each side prevents bypassing hooks and ports.
+    """
+    method = api.props.get("method")
+    if api.kind != "api" or method not in ("GET", "POST") or api.props.get("uses"):
+        return {}
+    name = (api.props.get("output") or "").strip("[]")
+    entity = graph.nodes.get("entity." + name)
+    if not entity:
+        return {}
+    roles = set(api.props.get("auth", []))
+    allowed = {}
+    for parent in graph.by_kind("api"):
+        props = parent.props
+        if props.get("uses") or props["method"] != method:
+            continue
+        if props.get("auth") and set(props["auth"]) != roles:
+            continue
+        target = (props.get("output") or "").strip("[]")
+        if target[:1].isupper() and "entity." + target in graph.nodes:
+            # Prefer matching roles so further nested writes stay in scope.
+            if target not in allowed or props.get("auth"):
+                allowed[target] = parent
+    return {k: allowed[t] for k, spec in write_fields(entity).items()
+            if (t := spec["type"].removesuffix("?")) in allowed}
+
+
+def nested_routes(graph: Graph) -> dict[str, Node]:
+    """Generate one helper per participating create operation, even for cycles."""
+    result = {}
+    for api in graph.by_kind("api"):
+        if api.props["method"] == "POST" and (parents := parent_routes(graph, api)):
+            result[api.name] = api
+            for parent in parents.values():
+                result[parent.name] = parent
+    return result

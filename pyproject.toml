@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aksir"
-version = "0.4.1"
-description = "AI writes one graph. Aksir builds the whole system, on budget."
+version = "0.5.0"
+description = "Describe your data once. Generate CRUD APIs and forms from one graph."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

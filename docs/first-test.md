@@ -14,7 +14,7 @@ Budgets and capabilities are declared in the graph (see
 
 ## Pass criteria — all four required
 
-### 1. One graph, whole system
+### 1. One graph, generated CRUD application
 `aksir build` emits a backend (TypeScript API + SQLite) and a frontend from
 the single graph. Both run: listing and creating a product works end to end
 through the generated UI and API. Generated files carry the graph hash and

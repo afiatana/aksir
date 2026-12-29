@@ -5,7 +5,7 @@ program uses only std (TcpListener) and FFI to the system libsqlite3, so
 `rustc -O -C strip=symbols main.rs -l sqlite3` yields a small native
 binary whose idle RSS is single-digit MB, versus the ~82 MB Node floor
 of the TypeScript target. Same graph, same checker gates, same secret
-exclusion by construction.
+exclusion by construction. Invoking HTTP(S) ports requires system curl.
 
 Hardening mirrors the TypeScript target: every interpolated literal is
 escaped, bodies are size-capped and strictly type-validated (top-level
@@ -24,8 +24,11 @@ from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _entity_model,
                       port_env_var, port_for, port_timeout_ms,
                       reject_fn_for_target, rust_str,
                       sql_ident, token_env_var, ui_pages,
-                      response_headers, search_clause)
+                      response_headers, search_clause, relation_sql, dependent_queries,
+                      insert_sql, joined_select)
 from .interop import emit_interop
+from .operations import MAX_NESTING, mutating_port, nested_routes, parent_routes
+from .port_runtime import LEDGER
 from .parser import Graph
 
 _RUNTIME = r'''
@@ -97,6 +100,11 @@ fn col_text(stmt: *mut c_void, i: c_int) -> String {
         while *p.add(n) != 0 { n += 1; }
         String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).into_owned()
     }
+}
+fn require_row(sql:&str, message:&str) {
+    let stmt = prepare(sql);
+    let rc = unsafe { let rc = sqlite3_step(stmt); sqlite3_finalize(stmt); rc };
+    assert!(rc == 100, "{}", message);
 }
 fn migrate(table: &str, cols: &[(&str, &str)]) {
     // Additive migration: create the table if missing, then add any
@@ -216,57 +224,66 @@ fn bind_all(stmt: *mut c_void, binds: &[Bind]) {
 
 
 _PORT_RUNTIME = r'''
-// Port invocation (std only): plain HTTP/1.1. https:// ports return Err
-// here and the handler answers 502 - TLS needs a crate, which this
-// zero-crate target deliberately does not take.
-fn port_call(method: &str, url: &str, body: Option<&str>, timeout_ms: u64)
-    -> Result<String, String> {
-    let rest = url.strip_prefix("http://")
-        .ok_or_else(|| "https port unsupported in rust target".to_string())?;
-    let (hostport, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
-    let addr: std::net::SocketAddr = {
-        use std::net::ToSocketAddrs;
-        let hp = if hostport.contains(':') { hostport.to_string() }
-                 else { format!("{}:80", hostport) };
-        hp.to_socket_addrs().map_err(|e| e.to_string())?
-            .next().ok_or("dns: no address")?
-    };
-    let dur = std::time::Duration::from_millis(timeout_ms);
-    let mut s = std::net::TcpStream::connect_timeout(&addr, dur)
-        .map_err(|e| e.to_string())?;
-    let _ = s.set_read_timeout(Some(dur));
-    let _ = s.set_write_timeout(Some(dur));
-    let payload = body.unwrap_or("");
-    let req = format!("{} {} HTTP/1.1\r\nhost: {}\r\ncontent-type: \
-        application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
-        method, path, hostport, payload.len(), payload);
-    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    let mut raw = String::new();
-    s.read_to_string(&mut raw).map_err(|e| e.to_string())?;
-    let mut parts = raw.splitn(2, "\r\n\r\n");
-    let head = parts.next().unwrap_or("");
-    let mut resp_body = parts.next().unwrap_or("").to_string();
-    let status: u32 = head.split_whitespace().nth(1)
-        .and_then(|v| v.parse().ok()).unwrap_or(0);
-    if head.to_lowercase().contains("transfer-encoding: chunked") {
-        let mut out = String::new();
-        let mut rest = resp_body.as_str();
-        loop {
-            let nl = match rest.find("\r\n") { Some(i) => i, None => break };
-            let size = usize::from_str_radix(rest[..nl].trim(), 16)
-                .unwrap_or(0);
-            if size == 0 { break; }
-            let start = nl + 2;
-            out.push_str(&rest[start..(start + size).min(rest.len())]);
-            rest = &rest[(start + size + 2).min(rest.len())..];
-        }
-        resp_body = out;
+// The transport uses the installed curl executable, without a shell or
+// curlrc. Do not follow redirects, retry automatically, or disable TLS.
+// Return a durable conflict on every duplicate, including after a restart.
+fn reserve_port(head: &str) -> Result<String,u32> {
+    let keys: Vec<_> = head.lines().skip(1).filter_map(|line| {
+        let (name,val)=line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("Idempotency-Key") {Some(val.trim())} else {None}
+    }).collect();
+    if keys.len()!=1 || keys[0].is_empty() || keys[0].len()>128 ||
+        !keys[0].bytes().all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c)) {
+        return Err(422);
     }
-    if (200..300).contains(&status) { Ok(resp_body) }
-    else { Err(format!("port status {}", status)) }
+    let key=keys[0].to_owned();
+    let stmt=prepare("INSERT INTO _aksir_port_keys(key) VALUES(?)");
+    bind_all(stmt,&[Bind::Text(key.clone())]);
+    let rc=unsafe { let rc=sqlite3_step(stmt); sqlite3_finalize(stmt); rc };
+    match rc { 101=>Ok(key), 19=>Err(409), _=>Err(500) }
+}
+fn port_call(method: &str, url: &str, body: Option<&str>, timeout_ms: u64, key: &str)
+    -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    if !(url.starts_with("https://") || url.starts_with("http://")) ||
+        url.chars().any(char::is_control) {
+        return Err("invalid port URL".into());
+    }
+    let mut cmd = Command::new("curl");
+    cmd.env_clear().env("PATH",std::env::var_os("PATH").unwrap_or_default())
+        .args(["--disable","--silent","--globoff","--proto","=http,https",
+               "--max-time",&format!("{:.3}",timeout_ms as f64 / 1000.0),
+               "--max-filesize","1048576","--request",method,
+               "--header","Content-Type: application/json",
+               "--write-out","%{http_code}","--url",url])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    if let Some(bundle) = std::env::var_os("AKSIR_CA_BUNDLE") {
+        cmd.arg("--cacert").arg(bundle);
+    }
+    if !key.is_empty() {
+        cmd.arg("--header").arg(format!("Idempotency-Key: {}",key));
+    }
+    if body.is_some() {
+        cmd.args(["--data-binary","@-"]).stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    let mut output = Vec::new();
+    let read = (|| -> std::io::Result<()> {
+        if let Some(mut pipe) = child.stdin.take() {
+            pipe.write_all(body.unwrap_or("").as_bytes())?;
+        }
+        child.stdout.take().unwrap().take(1048580).read_to_end(&mut output)?;
+        Ok(())
+    })();
+    if read.is_err() || output.len() > 1048579 { let _ = child.kill(); }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() || read.is_err() || output.len()<3 || output.len()>1048579 {
+        return Err("port transport failure".into());
+    }
+    let pos = output.len()-3;
+    if output[pos]!=b'2' { return Err("port rejected request".into()); }
+    output.truncate(pos);
+    String::from_utf8(output).map_err(|e| e.to_string())
 }
 fn port_json(raw: &str) -> String {
     // Embed JSON responses verbatim; quote anything else as a string.
@@ -371,6 +388,8 @@ def _field_check(fname: str, spec: dict,
             extra = f' || ![{values}].contains(&v.as_str())'
         valid = (f'v.chars().count()>={lo} && v.chars().count()<={hi}'
                  f' && !v.contains(\'\\0\'){extra}')
+        if spec.get("reference"):
+            valid = "is_uuid(&v)"
         get = f'get_str(&body,{key})'
         rtype, bind = "String", "text"
     elif t == "bool":
@@ -484,16 +503,102 @@ def _row_builder(ent: dict) -> str:
 def _port_rs(port, body_arg: str) -> str:
     has_body = port.props["method"] not in ("GET", "DELETE")
     arg = body_arg if has_body else "None"
+    reservation = 'let port_key = String::new();'
+    if port.props["method"] != "GET":
+        reservation = r"""
+            let port_key = match reserve_port(&head) {
+                Ok(key)=>key,
+                Err(status)=>return respond(&mut stream,status,"application/json",
+                    if status==422 { r#"{"error":"missing or invalid Idempotency-Key"}"# }
+                    else { r#"{"error":"operation unavailable or already reserved, reconcile before retrying"}"# })
+            };"""
     return f"""
+            {reservation}
             let port_url = std::env::var({rust_str(port_env_var(port))})
                 .unwrap_or_else(|_| {rust_str(port.props['url'])}.to_string());
             let port_res = match port_call({rust_str(port.props['method'])},
-                    &port_url, {arg}, {port_timeout_ms(port)}) {{
+                    &port_url, {arg}, {port_timeout_ms(port)}, &port_key) {{
                 Ok(r) => port_json(&r),
                 Err(_) => return respond(&mut stream, 502,
                     "application/json",
                     {rust_str(json.dumps({"error": "port " + port.name + " failed"}))}),
             }};"""
+
+
+def _check_relation_rs(query, value, *, dependent=False):
+    # Check before reserving a payment key. SQLite still enforces the FK
+    # during the write if another process changed the parent in the meantime.
+    expected = 101 if dependent else 100  # SQLITE_DONE vs SQLITE_ROW
+    return f"""
+            {{
+                let stmt = prepare({rust_str(query)});
+                bind_all(stmt,&[Bind::Text({value}.to_string())]);
+                let rc = unsafe {{ let rc=sqlite3_step(stmt); sqlite3_finalize(stmt); rc }};
+                if rc != {expected} {{
+                    let code = if rc == 100 || rc == 101 {{ 409 }} else {{ 500 }};
+                    return respond(&mut stream, code, "application/json",
+                                   r#"{{"error":"related record missing or still in use"}}"#);
+                }}
+            }}"""
+
+
+def _nested_rs(graph, model):
+    helpers = []
+    for name, api in nested_routes(graph).items():
+        ent = model[api.props["input"]]
+        parents = parent_routes(graph, api)
+        keys = ", ".join(rust_str(k) for k in ent["fields"] if k != "id")
+        checks = [f'if depth>{MAX_NESTING} || !body_keys_ok(body,&[{keys}]) {{return Err(422);}}']
+        binds = []
+        for idx, (key, spec) in enumerate(ent["fields"].items(), start=1):
+            if key == "id":
+                binds.append(f'sqlite3_bind_text(stmt,{idx},uid.as_ptr(),-1,TRANSIENT);')
+                continue
+            if key not in ent["public_fields"]:
+                checks.append(f'if depth>0 && has_key(body,{rust_str(key)}) {{return Err(422);}}')
+            code, bind, _ = _field_check(key, spec, err_stmt="return Err(422);")
+            if key in parents:
+                call = f'insert_{parents[key].name}(&nested,depth+1)?.0'
+                if spec["optional"]:
+                    call = f'Some({call})'
+                code = (f'let v_{key} = if let Some(nested) = field_raw(body,{rust_str(key)})'
+                        ".filter(|s| s.starts_with('{')) "
+                        f'{{ {call} }} else {{ {code} v_{key} }};')
+            checks.append(code)
+            binds.append(_bind_code(key, spec, bind, idx))
+        parts = ", ".join(_pub_part(k, ent["fields"][k]) for k in ent["public_fields"])
+        helpers.append(f"""
+#[allow(non_snake_case)]
+fn insert_{name}(body:&str,depth:usize)->Result<(String,String),u32>{{
+    {"".join(checks)}
+    let id=uuid();
+    let uid=CString::new(id.as_str()).unwrap();
+    let stmt=prepare({rust_str(insert_sql(ent))});
+    let rc=unsafe{{
+        {"".join(binds)}
+        let rc=sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+        rc
+    }};
+    if rc!=101 {{return Err(if rc==19 {{409}} else {{500}});}}
+    let created=format!("{{{{{{}}}}}}", [{parts}].join(","));
+    Ok((id,created))
+}}""")
+    if not helpers:
+        return ""
+    # The single-threaded native server cannot let a panic or a failed commit
+    # leave an open transaction on its shared connection.
+    return r"""
+struct PendingWrite(bool);
+impl Drop for PendingWrite {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { sqlite3_exec(DB,b"ROLLBACK\0".as_ptr() as *const c_char,
+                                  std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut()); }
+        }
+    }
+}
+""" + "\n".join(helpers)
 
 
 def _handlers(graph: Graph, model: dict) -> str:
@@ -525,6 +630,46 @@ def _handlers(graph: Graph, model: dict) -> str:
         select = f'SELECT {pub} FROM {sql_ident(ent["table"])}'
         port = port_for(graph, api)
         guard = _auth_guard_rs(api)
+        if method == "POST" and parent_routes(graph, api):
+            out.append(f"""
+        {cond} {{{guard}
+            exec("BEGIN IMMEDIATE");
+            let mut tx=PendingWrite(true);
+            match insert_{api.name}(&body,0) {{
+                Ok((_,created)) => {{
+                    exec("COMMIT");
+                    tx.0=false;
+                    return respond(&mut stream,201,"application/json",&created);
+                }},
+                Err(code) => {{
+                    drop(tx);
+                    return respond(&mut stream,code,"application/json",
+                        r#"{{"error":"nested create rejected"}}"#);
+                }}
+            }}
+        }}""")
+            continue
+        if method == "GET":
+            joined = joined_select(graph, model, api, ent)
+            guard += """
+            let mut includes=query.split('&').filter_map(|part| part.strip_prefix("include="));
+            let expand=match includes.next() {
+                None=>false,
+                Some("parents") if includes.next().is_none() && HAS_PARENTS => true,
+                _=>return respond(&mut stream,422,"application/json",r#"{"error":"invalid include"}"#)
+            };
+            """.replace("HAS_PARENTS", "true" if joined else "false")
+            builder = _row_builder(ent)
+            if joined:
+                builder += ('if expand {row.push_str(r#","$related":"#);'
+                            f'row.push_str(&col_text(stmt,{len(ent["public_fields"])}));}}')
+
+            def query_sql(tail):
+                plain = rust_str(select + tail)
+                if not joined:
+                    return plain
+                expanded = rust_str(joined + tail.replace("ORDER BY rowid", 'ORDER BY "$rid"'))
+                return f'if expand {{ {expanded} }} else {{ {plain} }}'
         if method == "GET" and not single:
             count = f'SELECT COUNT(*) FROM {sql_ident(ent["table"])}'
             clause = search_clause(ent, "?1")
@@ -563,9 +708,9 @@ def _handlers(graph: Graph, model: dict) -> str:
                 sqlite3_finalize(stmt); t
             }};
             let stmt = prepare(if q.is_empty() {{
-                {rust_str(select + " ORDER BY rowid LIMIT ?2 OFFSET ?3")}
+                {query_sql(" ORDER BY rowid LIMIT ?2 OFFSET ?3")}
             }} else {{
-                {rust_str(select + clause + " ORDER BY rowid LIMIT ?2 OFFSET ?3")}
+                {query_sql(clause + " ORDER BY rowid LIMIT ?2 OFFSET ?3")}
             }});
             unsafe {{
                 if !q.is_empty() {{ sqlite3_bind_text(stmt, 1, needle.as_ptr(), -1, TRANSIENT); }}
@@ -579,7 +724,7 @@ def _handlers(graph: Graph, model: dict) -> str:
                     if !first {{ rows.push(','); }}
                     first = false;
                     let mut row = String::from("{{");
-                    {_row_builder(ent)}
+                    {builder}
                     row.push('}}');
                     rows.push_str(&row);
                 }}
@@ -589,7 +734,7 @@ def _handlers(graph: Graph, model: dict) -> str:
             {tail}
         }}""")
         elif method == "GET":
-            where = select + f' WHERE {sql_ident("id")}=?'
+            where = query_sql(' WHERE "id"=?')
             if port is None:
                 tail = ('return respond(&mut stream, 200, '
                         '"application/json", &row);')
@@ -603,7 +748,7 @@ def _handlers(graph: Graph, model: dict) -> str:
             out.append(f"""
         {cond} {{{guard}
             {extract}
-            let stmt = prepare({rust_str(where)});
+            let stmt = prepare({where});
             unsafe {{
                 let c = CString::new(id.as_str()).unwrap_or_default();
                 sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
@@ -612,7 +757,7 @@ def _handlers(graph: Graph, model: dict) -> str:
             unsafe {{
                 if sqlite3_step(stmt) == 100 {{
                     row = String::from("{{");
-                    {_row_builder(ent)}
+                    {builder}
                     row.push('}}');
                 }}
                 sqlite3_finalize(stmt);
@@ -634,6 +779,9 @@ def _handlers(graph: Graph, model: dict) -> str:
                 port_call = ('let created = format!("{{\\"id\\":'
                              '\\"{}\\"}}", esc(&id));'
                              + _port_rs(port, "Some(&created)"))
+                if mutating_port(graph, api):
+                    port_call = "".join(_check_relation_rs(sql, "id", dependent=True)
+                                        for sql in dependent_queries(model, ent)) + port_call
                 final = ('&format!("{{\\"deleted\\":true,'
                          '\\"port\\":{}}}", port_res)')
             out.append(f"""
@@ -654,8 +802,12 @@ def _handlers(graph: Graph, model: dict) -> str:
             unsafe {{
                 let c = CString::new(id.as_str()).unwrap_or_default();
                 sqlite3_bind_text(stmt, 1, c.as_ptr(), -1, TRANSIENT);
-                sqlite3_step(stmt);
+                let rc = sqlite3_step(stmt);
                 sqlite3_finalize(stmt);
+                if rc != 101 {{
+                    let code = if rc == 19 {{ 409 }} else {{ 500 }};
+                    return respond(&mut stream, code, "application/json", r#"{{"error":"database write rejected"}}"#);
+                }}
             }}
             return respond(&mut stream, 200, "application/json", {final});
         }}""")
@@ -680,6 +832,14 @@ def _handlers(graph: Graph, model: dict) -> str:
                     fname, spec, partial=partial)
                 field_codes[fname] = (code, bind)
                 checks.append(code)
+                if spec.get("reference") and mutating_port(graph, api):
+                    table = sql_ident(spec["reference"].lower())
+                    lookup = f'SELECT 1 FROM {table} WHERE id=?'
+                    if partial or spec["optional"]:
+                        checks.append(f'if let Some(ref parent_id) = v_{fname} {{'
+                                      + _check_relation_rs(lookup, "parent_id") + '}')
+                    else:
+                        checks.append(_check_relation_rs(lookup, f'v_{fname}'))
             parts = ", ".join(_pub_part(f, ent["fields"][f])
                               for f in ent["public_fields"])
             if method == "POST":
@@ -694,11 +854,7 @@ def _handlers(graph: Graph, model: dict) -> str:
                     else:
                         binds.append(_bind_code(
                             fname, spec, field_codes[fname][1], idx))
-                all_fields = list(ent["fields"])
-                cols = ",".join(sql_ident(f) for f in all_fields)
-                marks = ",".join("?" * len(all_fields))
-                write_sql = (f'INSERT INTO {sql_ident(ent["table"])}'
-                             f'({cols})VALUES({marks})')
+                write_sql = insert_sql(ent)
                 pre = 'let id = uuid();'
                 status = 201
                 created_expr = ('format!("{{{}}}", [' + parts
@@ -707,8 +863,12 @@ def _handlers(graph: Graph, model: dict) -> str:
             let stmt = prepare({rust_str(write_sql)});
             unsafe {{
                 {"".join(binds)}
-                sqlite3_step(stmt);
+                let rc = sqlite3_step(stmt);
                 sqlite3_finalize(stmt);
+                if rc != 101 {{
+                    let code = if rc == 19 {{ 409 }} else {{ 500 }};
+                    return respond(&mut stream, code, "application/json", r#"{{"error":"database write rejected"}}"#);
+                }}
             }}"""
             else:  # PUT replaces public fields, PATCH only updates supplied keys.
                 exists = (f'SELECT {sql_ident("id")} FROM '
@@ -758,7 +918,12 @@ def _handlers(graph: Graph, model: dict) -> str:
                 {rust_str(sql_ident("id"))});
             let stmt = prepare(&sql);
             bind_all(stmt, &binds);
-            unsafe {{ sqlite3_step(stmt); sqlite3_finalize(stmt); }}
+            unsafe {{ let rc = sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+                if rc != 101 {{
+                    let code = if rc == 19 {{ 409 }} else {{ 500 }};
+                    return respond(&mut stream, code, "application/json", r#"{{"error":"database write rejected"}}"#);
+                }} }}
             }}"""
                 if partial:
                     write_js += f"""
@@ -826,10 +991,21 @@ def _handlers(graph: Graph, model: dict) -> str:
 
 def _main_rs(graph: Graph, model: dict) -> str:
     migrations = []
+    for api in graph.by_kind("api"):
+        if mutating_port(graph, api):
+            if api.props["method"] == "GET":
+                raise ValueError("GET cannot invoke a mutating port")
+            if not migrations:
+                migrations.extend(['assert!(!db_path.is_empty() && db_path != ":memory:", "mutating ports require persistent SQLite");',
+                                   f"exec({rust_str(LEDGER)});"])
     for ent in model.values():
         cols = ", ".join(f'({rust_str(f)}, {rust_str(spec["sql"])})'
                          for f, spec in ent["fields"].items())
         migrations.append(f'migrate({rust_str(ent["table"])}, &[{cols}]);')
+    for create, check, message in relation_sql(model):
+        migrations.append(f"require_row({rust_str(check)}, {rust_str(message)});exec({rust_str(create)});")
+    if any(relation_sql(model)):
+        migrations.append('require_row("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)", "orphaned reference");')
     pages = ui_pages(graph, model)
     headers = "".join(f"{k}: {v}\\r\\n" for k,v in response_headers(pages).items())
     page_routes = []
@@ -842,13 +1018,13 @@ def _main_rs(graph: Graph, model: dict) -> str:
         "<!doctype html><title>Aksir</title><p>No UI node.</p>\n"
     return f"""// Generated by Aksir from graph {graph.hash} - do not edit.
 // Build: rustc -O -C strip=symbols main.rs -l sqlite3 -o app
-{_RUNTIME.replace("__HASH__", graph.hash).replace("__HEADERS__", headers)}{RUST_JSON_RUNTIME}{_auth_runtime_rs(graph)}{_PORT_RUNTIME if any(port_for(graph, a) for a in graph.by_kind("api")) else ""}
+{_RUNTIME.replace("__HASH__", graph.hash).replace("__HEADERS__", headers)}{RUST_JSON_RUNTIME}{_nested_rs(graph, model)}{_auth_runtime_rs(graph)}{_PORT_RUNTIME if any(port_for(graph, a) for a in graph.by_kind("api")) else ""}
 fn main() {{
     assert!(std::env::var_os("AKSIR_USERS_FILE").is_none(), "Private mode requires target ts");
     let db_path = std::env::var("AKSIR_DB").unwrap_or_else(|_| "aksir.db".into());
-    let c = CString::new(db_path).unwrap_or_default();
+    let c = CString::new(db_path.as_str()).unwrap_or_default();
     unsafe {{ sqlite3_open(c.as_ptr(), &mut DB); }}
-    exec("BEGIN IMMEDIATE");
+    exec("PRAGMA foreign_keys=ON;BEGIN IMMEDIATE");
     {"".join(migrations)}
     exec("COMMIT");
     let port: u16 = std::env::var("PORT").ok()

@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.0] - 2026-12-29
+
+- Generate joined parent reads and atomic nested creates for compatible
+  SQLite CRUD routes. These operations respect each parent API's access
+  requirements and exclude sensitive parent data.
+- Rust HTTP and HTTPS ports now require the system curl executable on PATH.
+  Certificate verification is mandatory. Both targets reject redirects.
+- Add an opt-in Midtrans Sandbox exercise for checkout, replay and status lookup.
+
+
+- Require Idempotency-Key on calls to non-GET ports. Update clients and
+  review [retry and reconciliation rules](docs/operations.md) before deployment.
+- Enforce indexed UUID references for SQLite on TypeScript and native Rust.
+  Back up and migrate existing columns before adding reference constraints.
+- WASM builds now reject sensitive fields and references before file output.
+  Switch existing shop deployments to TS/Rust or use examples/shop-wasm.aks.
+- Guard and Quantum are optional standalone plugins. Install from the
+  plugins directory and replace `aksir guard` and `aksir quantum` with
+  `aksir-guard` and `aksir-quantum` respectively.
+
 ## [0.4.1] - 2026-12-29
 
 ### Security and upgrade notes

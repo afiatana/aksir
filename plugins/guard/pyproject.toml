@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aksir-guard"
+version = "0.1.0"
+requires-python = ">=3.10"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [{name = "Aaf Afiatna"}]
+
+[project.scripts]
+aksir-guard = "aksir_guard:cli"
+
+[tool.setuptools]
+py-modules = ["aksir_guard"]

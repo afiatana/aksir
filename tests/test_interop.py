@@ -45,6 +45,18 @@ class InteropPortTest(unittest.TestCase):
                                               "port.chargePayment"]
                             for d in diags))
 
+    def test_port_key_contract(self):
+        graph = payments()
+        op = openapi(graph)["paths"]["/checkout"]["post"]
+        param = next(p for p in op["parameters"] if p["name"]=="Idempotency-Key")
+        self.assertEqual((param["in"],param["required"]),("header",True))
+        self.assertNotIn("idempotencyKey",op["requestBody"]["content"]["application/json"]["schema"]["properties"])
+        for tool in mcp_tools(graph)["tools"]:
+            if tool["name"] in ("checkout","chargePayment"):
+                self.assertIn("idempotencyKey", tool["inputSchema"]["required"])
+                self.assertIn("body",tool["inputSchema"]["properties"])
+        self.assertIn("idempotencyKey: string",client_ts(graph))
+
     def test_interop_artifacts_exclude_secret(self):
         graph = payments()
         self.assertNotIn("cost", json.dumps(openapi(graph)))
