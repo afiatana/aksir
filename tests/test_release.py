@@ -26,3 +26,11 @@ class ReleaseTest(unittest.TestCase):
             run = subprocess.run([*cmd,"--version"],cwd=ROOT,text=True,capture_output=True)
             self.assertEqual(run.returncode,0,run.stderr)
             self.assertEqual(run.stdout.strip(),f"aksir {aksir.__version__}")
+
+    def test_landing_shows_current_release_and_links_live_checks(self):
+        html = (ROOT / "site/index.html").read_text(encoding="utf-8")
+        badge = re.search(r'<a class="version"[^>]*>([^<]+)</a>', html)[1]
+        self.assertEqual(badge, f"v{aksir.__version__} alpha")
+        self.assertIn(f"Explore v{aksir.__version__} ", html)
+        self.assertIn('href="https://github.com/afiatana/aksir/actions/workflows/ci.yml"', html)
+        self.assertNotRegex(html, r"\d+ tests green")
