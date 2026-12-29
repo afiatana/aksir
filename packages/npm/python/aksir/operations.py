@@ -99,6 +99,7 @@ class UnsupportedField(ValueError):
 
 
 MAX_NESTING = 4
+MAX_CREATE_ROWS = 100
 
 
 def parent_routes(graph: Graph, api: Node) -> dict[str, Node]:

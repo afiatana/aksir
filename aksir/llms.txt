@@ -3,7 +3,7 @@
 Alpha CRUD compiler. Edit ONE graph. Outputs TS, Rust or WASM,
 HTML, OpenAPI, MCP and client.
 SQLite FK: customerId: Customer (or Customer?) points to Customer.id uuid.
-GET ?include=parents adds $related. POST accepts parent objects (4 levels).
+GET ?include=parents adds $related. POST accepts parent objects (4 levels, 100 rows incl root).
 Plain routes only, matching roles or public parent.
 WASM rejects secret/pii fields and FKs (AKS-TARGET-002). Use TS/Rust.
 Use via for ambiguous GETs.

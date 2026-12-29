@@ -32,7 +32,8 @@ token. This creates a customer, an order and a line in one SQLite transaction.
 The result contains the line UUID and orderId. To reuse an existing record,
 pass its UUID instead of an object. An object always creates a new parent.
 A failed insert or invalid field rolls back all rows in this request.
-Use a maximum of four parent levels. PUT and PATCH take UUIDs for references.
+Use at most four parent levels and 100 rows including the root. Exceeding
+either limit returns 422 and rolls back the entire transaction. PUT and PATCH take UUIDs for references.
 
 Use `GET /orders?include=parents` to add a `$related.customerId` object to
 each order, while retaining the original UUID. With an optional, absent

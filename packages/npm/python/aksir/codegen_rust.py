@@ -27,7 +27,7 @@ from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _entity_model,
                       response_headers, search_clause, relation_sql, dependent_queries,
                       insert_sql, joined_select)
 from .interop import emit_interop
-from .operations import MAX_NESTING, mutating_port, nested_routes, parent_routes, sensitive_writes
+from .operations import MAX_CREATE_ROWS, MAX_NESTING, mutating_port, nested_routes, parent_routes, sensitive_writes
 from .port_runtime import LEDGER
 from .parser import Graph
 
@@ -558,7 +558,7 @@ def _nested_rs(graph, model):
                 checks.append(f'if depth>0 && has_key(body,{rust_str(key)}) {{return Err(422);}}')
             code, bind, _ = _field_check(key, spec, err_stmt="return Err(422);")
             if key in parents:
-                call = f'insert_{parents[key].name}(&nested,depth+1)?.0'
+                call = f'insert_{parents[key].name}(&nested,depth+1,remaining)?.0'
                 if spec["optional"]:
                     call = f'Some({call})'
                 code = (f'let v_{key} = if let Some(nested) = field_raw(body,{rust_str(key)})'
@@ -569,7 +569,9 @@ def _nested_rs(graph, model):
         parts = ", ".join(_pub_part(k, ent["fields"][k]) for k in ent["public_fields"])
         helpers.append(f"""
 #[allow(non_snake_case)]
-fn insert_{name}(body:&str,depth:usize)->Result<(String,String),u32>{{
+fn insert_{name}(body:&str,depth:usize,remaining:&mut usize)->Result<(String,String),u32>{{
+    if *remaining==0 {{return Err(422);}}
+    *remaining-=1;
     {"".join(checks)}
     let id=uuid();
     let uid=CString::new(id.as_str()).unwrap();
@@ -642,7 +644,8 @@ def _handlers(graph: Graph, model: dict) -> str:
         {cond} {{{guard}
             exec("BEGIN IMMEDIATE");
             let mut tx=PendingWrite(true);
-            match insert_{api.name}(&body,0) {{
+            let mut remaining={MAX_CREATE_ROWS}usize;
+            match insert_{api.name}(&body,0,&mut remaining) {{
                 Ok((_,created)) => {{
                     exec("COMMIT");
                     tx.0=false;

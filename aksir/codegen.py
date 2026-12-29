@@ -22,7 +22,7 @@ import re
 
 from .interop import emit_interop
 from .parser import Graph
-from .operations import (MAX_NESTING, required_fields, mutating_port,
+from .operations import (MAX_CREATE_ROWS, MAX_NESTING, required_fields, mutating_port,
                          nested_routes, parent_routes, sensitive_writes)
 from . import port_runtime
 
@@ -601,13 +601,14 @@ def _nested_js(graph, model):
     helpers = []
     for name, api in nested_routes(graph).items():
         ent = model[api.props["input"]]
-        parts = [f"function insert_{name}(db,b,depth){{",
+        parts = [f"function insert_{name}(db,b,depth,budget){{",
                  'const send=(status,problem)=>{throw Object.assign(Error(problem.error),{problem});};',
+                 'if(--budget.remaining<0)return send(422,{error:"too many nested rows"});',
                  f'if(depth>{MAX_NESTING})return send(422,{{error:"nested create too deep"}});']
         for field, route in parent_routes(graph, api).items():
             val = f"b[{js_str(field)}]"
             parts.append(f'if({val}!==null&&typeof {val}==="object"&&!Array.isArray({val}))'
-                         f'{val}=insert_{route.name}(db,{val},depth+1).id;')
+                         f'{val}=insert_{route.name}(db,{val},depth+1,budget).id;')
         private = [k for k in ent["fields"] if k not in ent["public_fields"]]
         if private:
             parts.append(f'if(depth&&Object.keys(b).some(k=>{json.dumps(private)}.includes(k)))'
@@ -665,7 +666,7 @@ if({cond}){{{guard}
   db.exec("BEGIN IMMEDIATE");
   let created;
   try{{
-    created=insert_{api.name}(db,b,0);
+    created=insert_{api.name}(db,b,0,{{remaining:{MAX_CREATE_ROWS}}});
     db.exec("COMMIT");
   }}catch(e){{
     db.exec("ROLLBACK");

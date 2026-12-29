@@ -473,7 +473,7 @@ TypeScript, Rust, and WASM targets for supported graphs:
   foreign keys and indexes child columns. Missing parents and restricted
   deletes return 409. Eligible list and single GET routes support
   `?include=parents` through a SQL LEFT JOIN. Plain POST accepts parent
-  objects up to four levels deep in one transaction. See
+  objects up to four levels deep and 100 total rows including the root. See
   [relationship rules](operations.md) for permissions and exclusions.
 - WASM rejects secret, pii and reference fields with AKS-TARGET-002 before
   writing any output. Use examples/shop-wasm.aks for a compatible graph.
