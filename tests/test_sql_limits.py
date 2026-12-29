@@ -1,4 +1,5 @@
 """Exercise generated servers against their actual SQLite file."""
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import closing, contextmanager
 import os
 from pathlib import Path
@@ -68,3 +69,27 @@ class SQLiteLimits(unittest.TestCase):
     @unittest.skipUnless(NATIVE,"requires rustc and Linux SQLite")
     def test_nested_width_rust(self):
         self.check_width(True)
+
+    def check_writers(self, native):
+        with self.server(native) as (port, conn, start):
+            second = start()
+            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                conn.execute("BEGIN IMMEDIATE")
+                writes = [pool.submit(request, p, "POST", "/trees", {}) for p in (port, second)]
+                try:
+                    # A default zero timeout would return a write error immediately.
+                    with self.assertRaises(TimeoutError):
+                        writes[0].result(timeout=0.25)
+                finally:
+                    conn.commit()
+                self.assertEqual([w.result(timeout=10)[0] for w in writes], [201,201])
+            self.assertEqual(conn.execute("SELECT count(*) FROM tree").fetchone(),(2,))
+
+    @unittest.skipUnless(shutil.which("node"),"node required")
+    def test_multiple_writers_ts(self):
+        self.check_writers(False)
+
+    @unittest.skipUnless(NATIVE,"requires rustc and Linux SQLite")
+    def test_multiple_writers_rust(self):
+        self.check_writers(True)

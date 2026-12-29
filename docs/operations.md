@@ -14,6 +14,11 @@ ON DELETE RESTRICT. A malformed UUID returns 422. SQLite returns a 409
 conflict for a missing parent or a delete that would create orphans.
 References remain within the caller's database in private mode.
 
+Generated servers request WAL mode and a 5-second busy timeout for each
+SQLite connection before migration. Use a local disk shared by processes
+on the same host. Keep the database and its -wal and -shm files together.
+Use the SQLite backup API for a live database. Avoid network filesystems.
+
 Back up existing databases first. A plain column cannot acquire a foreign key
 through ADD COLUMN. If the startup check fails, rebuild the child table in a
 reviewed migration with the correct REFERENCES, nullability and delete rule.

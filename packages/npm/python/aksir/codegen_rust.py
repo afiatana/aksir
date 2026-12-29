@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import pathlib
 
-from .codegen import (BODY_LIMIT, RUST_JSON_RUNTIME, _entity_model,
+from .codegen import (BODY_LIMIT, SQLITE_START, RUST_JSON_RUNTIME, _entity_model,
                       _index_html, auth_roles, graph_auth_roles,
                       port_env_var, port_for, port_timeout_ms,
                       reject_fn_for_target, rust_str,
@@ -1034,7 +1034,7 @@ fn main() {{
     let db_path = std::env::var("AKSIR_DB").unwrap_or_else(|_| "aksir.db".into());
     let c = CString::new(db_path.as_str()).unwrap_or_default();
     unsafe {{ sqlite3_open(c.as_ptr(), &mut DB); }}
-    exec("PRAGMA foreign_keys=ON;BEGIN IMMEDIATE");
+    exec({rust_str(SQLITE_START)});
     {"".join(migrations)}
     exec("COMMIT");
     let port: u16 = std::env::var("PORT").ok()

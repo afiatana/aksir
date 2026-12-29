@@ -32,6 +32,9 @@ _SQL_TYPES = {"uuid": "TEXT", "str": "TEXT", "money": "REAL",
               "enum": "TEXT", "list": "TEXT"}
 
 BODY_LIMIT = 1_000_000
+# WAL is persistent for local files. Memory databases retain journal_mode=memory.
+SQLITE_START = ("PRAGMA busy_timeout=5000;PRAGMA journal_mode=WAL;"
+                "PRAGMA foreign_keys=ON;BEGIN IMMEDIATE")
 
 
 def js_str(value: str) -> str:
@@ -423,7 +426,7 @@ def _migration_js(model: dict) -> str:
     Adding a field to an entity must not crash a server reading an
     older database; new columns arrive nullable, old rows read null.
     """
-    stmts = ['db.exec("PRAGMA foreign_keys=ON;BEGIN IMMEDIATE");try{']
+    stmts = ['db.exec(' + js_str(SQLITE_START) + ');try{']
     for ent in model.values():
         cols = ",".join(f'{sql_ident(f)} {spec["sql"]}' +
                         (" PRIMARY KEY NOT NULL" if f == "id" else "")

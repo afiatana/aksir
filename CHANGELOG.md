@@ -2,6 +2,7 @@
 
 ## [0.5.1] - 2026-12-29
 
+- SQLite connections now request WAL and wait up to five seconds for a busy writer.
 - Nested creates are limited to 100 rows in a single transaction.
 
 - The Python, npm and Rust CLIs report the packaged version with --version.
