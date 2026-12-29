@@ -183,6 +183,9 @@ unit            = letter , { letter | "/" } ;
    - node ids (kind.name) unique; entity fields unique; budget keys,
      capabilities, blocks, limit/safety keys unique per node
    - names are not reserved words of generated TS/Rust
+   - SQLite entity names and each entity's field names are case-insensitively unique
+   - _aksir_port_keys is reserved for the port ledger. Fields cannot shadow
+     constructor, prototype, __proto__, rowid, _rowid_ or oid (any case)
      (class, function, type, async, fn, match, constructor, ...)
    - str(min..max) bounds not inverted; enum values unique;
      limit ranges not inverted; safety values non-negative;

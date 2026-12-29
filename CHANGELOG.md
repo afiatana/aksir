@@ -2,6 +2,7 @@
 
 ## [0.5.1] - 2026-12-29
 
+- Both parsers reject reserved storage names and case-insensitive field collisions.
 - Generated TypeScript servers stop reading port responses above 1 MiB.
 - SQLite connections now request WAL and wait up to five seconds for a busy writer.
 - Nested creates are limited to 100 rows in a single transaction.

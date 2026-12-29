@@ -6,7 +6,7 @@
 //! to the Python reference hash; hashes are implementation-scoped until the
 //! spec freezes canonical serialization.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub const KINDS: [&str; 9] = [
@@ -85,6 +85,7 @@ fn parse_entity_fields(line: &str, lineno: usize) -> Result<BTreeMap<String, Str
         message: format!("malformed entity: {line}"),
     })?;
     let mut fields = BTreeMap::new();
+    let mut columns = BTreeSet::new();
     for item in line[open + 1..close].split(',') {
         let item = item.trim();
         if item.is_empty() {
@@ -94,6 +95,12 @@ fn parse_entity_fields(line: &str, lineno: usize) -> Result<BTreeMap<String, Str
             line: lineno,
             message: format!("malformed field: {item}"),
         })?;
+        let column = name.trim().to_ascii_lowercase();
+        if matches!(column.as_str(), "constructor" | "__proto__" | "prototype" | "rowid" | "_rowid_" | "oid")
+            || !columns.insert(column)
+        {
+            return Err(err(lineno, format!("reserved or duplicate field name: {name}")));
+        }
         let mut parts = rest.split_whitespace();
         let _ty = parts.next().ok_or_else(|| ParseError {
             line: lineno,
@@ -283,6 +290,7 @@ pub fn parse(source: &str) -> Result<Graph, ParseError> {
         }
     }
     let mut graph = Graph::default();
+    let mut tables = BTreeSet::new();
     for (i, raw) in lines.enumerate() {
         let lineno = i + 2;
         let line = normalize(raw);
@@ -307,6 +315,9 @@ pub fn parse(source: &str) -> Result<Graph, ParseError> {
         }
         validate_line(kind, &line, lineno)?;
         let fields = if kind == "entity" {
+            if name.eq_ignore_ascii_case("_aksir_port_keys") || !tables.insert(name.to_ascii_lowercase()) {
+                return Err(err(lineno, format!("reserved or duplicate table name: {name}")));
+            }
             parse_entity_fields(&line, lineno)?
         } else {
             BTreeMap::new()
@@ -543,6 +554,16 @@ mod tests {
             assert_eq!(issues[0].code, "AKS-AUTH-004");
             assert!(check(&parse(&src.replace("public", "auth { admin }")).unwrap()).is_empty());
         }
+    }
+
+    #[test]
+    fn reject_ambiguous_storage_names() {
+        for name in ["constructor", "__proto__", "prototype", "rowid", "RowID", "_rowid_", "OID", "ID"] {
+            let src = format!("aksir 1\napp s\nentity Q {{ id: uuid, {name}: str }}\n");
+            assert!(parse(&src).is_err(), "{name}");
+        }
+        assert!(parse(&format!("{SHOP}entity product {{ id: uuid }}\n")).is_err());
+        assert!(parse(&format!("{SHOP}entity _Aksir_Port_Keys {{ id: uuid }}\n")).is_err());
     }
 
     #[test]

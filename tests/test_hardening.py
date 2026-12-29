@@ -75,6 +75,15 @@ class ParserStrictTest(unittest.TestCase):
         with self.assertRaises(ParseError, msg=line):
             parse(src)
 
+    def test_sql_and_object_names_are_unambiguous(self):
+        for name in ("constructor", "__proto__", "prototype", "rowid", "RowID", "_rowid_", "OID"):
+            with self.subTest(name=name):
+                self.reject(f"entity Q {{ id: uuid, {name}: str }}")
+        self.reject("entity Q { id: uuid, Price: money, price: money secret }")
+        self.reject("entity Q { id: uuid, ID: str }")
+        self.reject("entity _Aksir_Port_Keys { id: uuid }")
+        parse("aksir 1\napp sample\nentity Q { id: uuid, rowIdValue: int, orderId: uuid }\n")
+
     def test_unsupported_methods_rejected_not_inserted(self):
         # Lowercase/unknown methods are parse errors; PUT/PATCH/DELETE
         # without a {id} segment are too (never generated as inserts).

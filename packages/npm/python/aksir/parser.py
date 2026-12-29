@@ -142,6 +142,8 @@ _RESERVED = {
     "constructor", "prototype",
 }
 
+_RESERVED_COLUMNS = {"constructor", "__proto__", "prototype", "rowid", "_rowid_", "oid"}
+
 CAPABILITIES = frozenset({
     "db.read", "db.write", "api.read", "api.write", "net.egress",
     "fs.read", "fs.write", "device.read", "device.actuate",
@@ -527,7 +529,10 @@ def parse(source: str) -> Graph:
                 if not m:
                     raise ParseError(lineno, f"malformed entity: {line}")
                 _check_name(m.group(1), "entity", lineno)
+                if m.group(1).lower() == "_aksir_port_keys":
+                    raise ParseError(lineno, "entity name reserved for operation storage")
                 fields: dict = {}
+                columns = set()
                 for item in m.group(2).split(","):
                     item = item.strip()
                     if not item:
@@ -538,9 +543,13 @@ def parse(source: str) -> Graph:
                     if not fm:
                         raise ParseError(lineno, f"malformed field: {item}")
                     fname, ftype, label = fm.group(1), fm.group(2), fm.group(3)
-                    if fname in fields:
+                    column = fname.lower()
+                    if column in _RESERVED_COLUMNS:
+                        raise ParseError(lineno, f"reserved field name {fname!r}")
+                    if column in columns:
                         raise ParseError(lineno, f"duplicate field {fname!r} "
                                                  f"on entity {m.group(1)}")
+                    columns.add(column)
                     _check_type(ftype, lineno)
                     label = label or "internal"
                     if label not in _LABELS:
