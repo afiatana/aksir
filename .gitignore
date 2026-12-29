@@ -9,3 +9,4 @@ target/
 node_modules/
 .venv/
 /Aksir_api_key.txt
+/CARGO_REGISTRY_TOKEN.txt

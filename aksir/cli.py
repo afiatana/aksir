@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .interop import emit_interop
 
+from . import __version__
 from .checker import budget_report, check
 from .codegen import build as codegen_build
 from .codegen_rust import build_rust
@@ -28,6 +29,7 @@ def _load(path: str):
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     ap = argparse.ArgumentParser(prog="aksir")
+    ap.add_argument("--version", action="version", version=f"aksir {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("mcp", help="stdio MCP server (JSON-RPC, tools: "
                    "llms/check/budget/patch/explain/build)")

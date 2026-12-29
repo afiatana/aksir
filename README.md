@@ -7,7 +7,7 @@ entities, access rules, routes and forms in a text graph. Check the graph,
 preview changes and generate a backend, a browser UI and client contracts.
 
 > Alpha. Review generated code and test migrations before deployment.
-> Version 0.5.0 requires explicit write permissions and idempotency keys
+> Version 0.5.1 requires explicit write permissions and idempotency keys
 > for operations that invoke a mutating port. Review the upgrade notes.
 
 ## Try the examples
@@ -56,7 +56,7 @@ For an example with no public data routes see [private mode](https://github.com/
   hash before replacement. Choose a new output path when making a copy.
   Provenance is appended separately after the graph has been saved.
 
-## Install (v0.5.0 alpha)
+## Install (v0.5.1 alpha)
 
 ```sh
 pip install aksir     # PyPI: full CLI

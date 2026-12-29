@@ -1,81 +1,86 @@
 # Releasing Aksir
 
-Status: alpha. Version 0.1.0 is the first public release on each registry;
-its job is to claim the `aksir` name with a real, working package — not to
-promise stability. Nothing here is production-ready.
+Release the same reviewed commit to PyPI (`aksir`), npm
+(`@layardigital/aksir`) and crates.io (`aksir`, parser/checker subset).
+The optional plugins are independent releases. The examples below use 0.5.1.
+Replace that version consistently on the next release.
 
-Names verified free on PyPI, npm, and crates.io on 2026-12-27. Recheck
-immediately before publishing; a name taken in the meantime changes the plan.
+## Prepare
 
-## Order
+1. Confirm the target version is unused on each registry. Update
+   `pyproject.toml`, `aksir/__init__.py`, `packages/npm/package.json` and
+   `packages/crate/Cargo.toml`. Update the changelog, version badges,
+   README files, migration instructions and the three llms.txt copies.
+2. Run `node scripts/sync-npm.mjs` and stage the generated npm compiler.
+   Run `git diff --cached --check`. Review staged files for private data.
+3. Run the commands below from the root with Python 3.10+, Node 24+,
+   Playwright Chromium, Rust, the wasm32-unknown-unknown target, system
+   SQLite, curl and OpenSSL on Linux. Run Windows CI too. Account for skips.
+   The release test compares the CLI versions and all three manifests.
 
-Publish PyPI first (reference compiler), then npm (shim over the same Python
-sources), then crates.io (Rust front-end subset). Verify each registry page
-and a clean install before moving to the next. Tag `v0.1.0` on GitHub last,
-once all three are live.
+~~~sh
+python -m unittest discover -s tests -v
+python -m unittest discover -s plugins/guard
+python -m unittest discover -s plugins/quantum
+node scripts/test-ui.mjs
+node scripts/test-ui.mjs --put-only
+cargo test --manifest-path packages/crate/Cargo.toml
+~~~
 
-Before any publish: bump the version in all three places if it ever changes
-(`pyproject.toml`, `packages/npm/package.json`, `packages/crate/Cargo.toml`)
-and rerun the test suite (`python3 -m unittest discover -s tests`,
-`cargo test` in `packages/crate`). The Python sources bundled in the npm
-package are a generated copy: `scripts/sync-npm.mjs` refreshes
-`packages/npm/python/aksir` from `aksir/`, runs automatically via the npm
-`prepack` hook, and CI fails if the committed copy drifted. Never edit the
-copy by hand.
+When modifying payment paths, follow [the sandbox guide](operations.md#midtrans-sandbox).
+Keep provider credentials outside the repository. Never run a live charge in CI.
 
-## 1. PyPI
+## Verify the release candidate
 
-Build and check:
+Use a clean checkout of the candidate commit with build and twine installed.
+Build into a fresh directory outside the checkout. Check the file lists,
+install locally in isolated directories, compare the npm and Python compiler
+sources and run a generated example. Each binary is named aksir, so invoke
+its own path to avoid testing a different registry's installation.
 
-```sh
-python3 -m build --outdir ../dist .
-twine check ../dist/aksir-0.1.0*
-```
+~~~sh
+mkdir ../artifacts
+python -m build --outdir ../artifacts
+python -m twine check --strict ../artifacts/*
+(cd packages/npm && npm pack --pack-destination ../../../artifacts)
+npm publish ../artifacts/layardigital-aksir-0.5.1.tgz --access public --dry-run
+cargo package --list --manifest-path packages/crate/Cargo.toml
+cargo publish --dry-run --manifest-path packages/crate/Cargo.toml
+~~~
 
-Publish (needs a PyPI account with 2FA; create an API token scoped to the
-project after the first upload — the very first upload needs an
-account-scoped token because the project does not exist yet):
+## Publish and verify
 
-```sh
-twine upload ../dist/aksir-0.1.0.tar.gz ../dist/aksir-0.1.0-py3-none-any.whl
-```
+Push the tested commit to main. Require all GitHub CI jobs to pass and
+check the remote SHA again before dispatch. Keep registry tokens in a
+credential store or the publishing process environment. Do not pass them
+in command arguments or put them in files under version control.
 
-Verify: https://pypi.org/project/aksir/ and, in a clean venv,
-`pip install aksir && aksir check examples/shop.aks --json` → `"ok": true`.
+1. Dispatch `gh workflow run publish-pypi.yml --ref main` for PyPI trusted
+   publishing. Compare the workflow head SHA with the candidate and wait
+   for success. Install the public wheel in a fresh virtual environment.
+2. Verify the npm identity with `npm whoami`. Publish the reviewed tarball
+   with `npm publish ../artifacts/layardigital-aksir-0.5.1.tgz --access public`.
+   Complete npm authentication as requested. Wait for both the version and
+   its tarball to propagate. Compare dist.integrity with the reviewed archive.
+3. Use a crate-scoped token with publish-update access through
+   `CARGO_REGISTRY_TOKEN` or Cargo's credential provider. Follow the
+   [Cargo publishing guide](https://doc.rust-lang.org/cargo/reference/publishing.html).
+   Run `cargo publish --manifest-path packages/crate/Cargo.toml` from the
+   reviewed commit. Wait for the registry index to include the version.
 
-## 2. npm
+~~~sh
+python -m venv ../verify-python
+../verify-python/bin/python -m pip install --no-cache-dir aksir==0.5.1
+npm install --prefix ../verify-npm --cache ../fresh-cache @layardigital/aksir@0.5.1
+cargo install --root ../verify-rust --version '=0.5.1' aksir
+for cli in ../verify-python/bin/aksir ../verify-npm/node_modules/.bin/aksir ../verify-rust/bin/aksir
+do
+  "$cli" --version
+  "$cli" check examples/shop.aks --json
+done
+~~~
 
-```sh
-cd packages/npm
-npm pack --dry-run          # inspect the file list
-npm publish --access public # needs npm login + 2FA; granular token with
-                            # publish rights for the aksir package also works
-```
-
-The package has zero npm dependencies; it bundles the Python sources and
-requires Node >= 18 plus Python >= 3.10 on the user's PATH.
-
-Verify: https://www.npmjs.com/package/@layardigital/aksir and
-`npm install -g @layardigital/aksir && aksir check examples/shop.aks --json` → `"ok": true`.
-
-## 3. crates.io
-
-```sh
-cd packages/crate
-cargo publish --dry-run
-cargo publish   # needs `cargo login` with a crates.io API token
-                # (scope: publish-new for the first release,
-                #  publish-update afterwards); email must be verified
-```
-
-Verify: https://crates.io/crates/aksir and
-`cargo install aksir && aksir check examples/shop.aks --json` → `"ok": true`.
-Docs build automatically at https://docs.rs/aksir.
-
-## Honest-status checklist
-
-- README on every registry says alpha / design phase.
-- No production, robotics-safety, or AGI claims anywhere in package metadata.
-- The crate documents that its graph hash is not yet byte-identical to the
-  Python reference hash.
-- The npm README states the Python >= 3.10 requirement up front.
+If a registry is delayed, check the published metadata and download again
+before considering another upload. Never overwrite released versions.
+Record per-registry results. After all three installations pass, tag the
+verified commit `v0.5.1` and push that tag without force.

@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## [0.5.1] - 2026-12-29
+
+- The Python, npm and Rust CLIs report the packaged version with --version.
+  The Rust crate is a checker subset. Use Python or npm for code generation.
 
 - TypeScript idempotency now uses the authenticated role or private caller
   ID and role. Reconcile 0.5.0 reservations that return 409 after upgrading.

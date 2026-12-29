@@ -7,7 +7,7 @@ language: agents patch one semantic graph, the compiler enforces capability,
 safety, and resource budgets, and codegen emits backend, frontend, and
 edge/robotics targets.
 
-> Status: alpha (0.5.0), design phase. Nothing here is production-ready yet.
+> Status: alpha (0.5.1), design phase. Nothing here is production-ready yet.
 > The reference compiler (full checker + TypeScript/Rust/WASM codegen) is the
 > Python package: `pip install aksir` or `npm install -g @layardigital/aksir`.
 
@@ -20,6 +20,8 @@ edge/robotics targets.
   line-based and is **not byte-identical** to the Python reference hash yet;
   treat hashes as implementation-scoped until the spec freezes canonical
   serialization.
+- Requires an explicit policy for writes (AKS-AUTH-003). Sensitive
+  writes and deletes need auth (AKS-AUTH-004).
 - Checker subset: a `secret`/`pii` entity field bound into a `ui` node's
   `fields { ... }` is rejected (`AKS-FLOW-001`).
 - Zero external crates; SHA-256 is implemented in-crate.

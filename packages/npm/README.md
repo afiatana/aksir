@@ -5,7 +5,7 @@
 Generate APIs, forms and client contracts for CRUD applications.
 This package runs the Python reference compiler through Node.js.
 
-> Status: alpha (0.5.0), design phase. Nothing here is production-ready yet.
+> Status: alpha (0.5.1), design phase. Nothing here is production-ready yet.
 
 Declare access on every write API. Non-GET ports require Idempotency-Key.
 Native Rust HTTP(S) ports need curl on PATH. See the
