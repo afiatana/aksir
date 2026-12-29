@@ -110,18 +110,36 @@ def payments_graph():
 
 @unittest.skipUnless(shutil.which("node"), "node required")
 class TypeScriptPortInvokeTest(unittest.TestCase):
-    def run_server(self, tmp, mock_url):
-        build(payments_graph(), tmp)
+    def run_server(self, tmp, mock_url, graph=None, tokens=None):
+        build(graph or payments_graph(), tmp)
         port = free_port()
         env = {**os.environ, "AKSIR_TOKEN_ADMIN": "local-test", "PORT": str(port),
                "AKSIR_DB": str(pathlib.Path(tmp) / "test.db"),
-               "AKSIR_PORT_CHARGE_PAYMENT_URL": mock_url}
+               "AKSIR_PORT_CHARGE_PAYMENT_URL": mock_url, **(tokens or {})}
         proc = subprocess.Popen(
             ["node", "server.ts"], cwd=tmp, env=env,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(stop_server, proc)
         wait_up(port, proc)
         return port
+
+    def test_rotation_preserves_replay_but_never_crosses_roles(self):
+        graph = payments_graph()
+        graph.nodes["api.checkout"].props["auth"] = ["admin", "billing"]
+        with server_dir(self) as tmp, MockPort() as mock:
+            def start(admin, billing):
+                port = self.run_server(tmp, mock.url, graph, {
+                    "AKSIR_TOKEN_ADMIN": admin, "AKSIR_TOKEN_BILLING": billing})
+                return f"http://127.0.0.1:{port}/checkout"
+            payload = {"total": 12, "status": "new"}
+            first = post(start("a", "b"), payload, token="a")
+            self.assertEqual(first[0], 201)
+            rotated = start("a-new", "a")
+            self.assertEqual(post(rotated, payload, token="a-new"), first)
+            # Even an identical credential reassigned to another role cannot replay.
+            self.assertEqual(post(rotated, payload, token="a")[0], 409)
+            self.assertEqual(post(rotated, payload, token="bad")[0], 401)
+            self.assertEqual(mock.keys, ["order-2026-001"])
 
     def test_idempotent_checkout(self):
         with server_dir(self) as tmp, MockPort() as mock:

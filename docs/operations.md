@@ -81,7 +81,13 @@ unique keys across tenants. Keep the ledger for the lifetime of the orders.
 
 - TypeScript commits the successful business write and its cached response
   in one transaction. The same key, authenticated caller, route and payload
-  replay the recorded status and response. A mismatch, concurrent operation
+  replay the recorded status and response. Shared tokens identify the role,
+  so all callers with the same role share an identity. Private mode uses
+  the stable user ID and role. Public routes have one anonymous identity.
+  Credential rotation preserves replay for reservations made since 0.5.1.
+  Existing 0.5.0 keys remain reserved and can return 409 after upgrading.
+  Reconcile those orders before making further requests. Never delete the
+  ledger to force a retry. A mismatch, concurrent operation
   or unresolved outcome returns 409. Top-level JSON field order is ignored.
 - Native Rust uses system [curl](https://curl.se/docs/manpage.html) for HTTP(S).
   Use a trusted PATH and a current curl with an up-to-date CA store. Set

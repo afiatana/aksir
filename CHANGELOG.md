@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- TypeScript idempotency now uses the authenticated role or private caller
+  ID and role. Reconcile 0.5.0 reservations that return 409 after upgrading.
+
 - Sensitive root POST/PUT/PATCH values now require a caller authenticated
   as admin on an API naming that role explicitly. Other roles can still edit
   public fields. Generate trusted write schemas with --admin-contracts DIR.

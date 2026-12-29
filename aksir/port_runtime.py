@@ -15,8 +15,10 @@ function reservePort(db,req,actor,op,body,send) {
     return;
   }
   const fields = Object.keys(body).sort().map(k=>[k,body[k]]);
+  const caller = actor ? ["user",actor.id,actor.role]
+                       : req.aksirRole ? ["role",req.aksirRole] : ["public"];
   const fingerprint = createHash("sha256").update(JSON.stringify([
-    op,req.method,req.url,actor?.id ?? req.headers.authorization ?? null,fields
+    op,req.method,req.url,caller,fields
   ])).digest("hex");
   const claim=db.prepare("INSERT INTO _aksir_port_keys(key,fingerprint) VALUES(?,?) ON CONFLICT(key) DO NOTHING");
   if (claim.run(key,fingerprint).changes === 1) return key;

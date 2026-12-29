@@ -206,11 +206,12 @@ def _auth_runtime_js(graph: Graph) -> str:
 const ctEq=(a,b)=>timingSafeEqual(createHash("sha256").update(a).digest(),createHash("sha256").update(b).digest());
 const authCheck=(req,roles)=>{{
 const allowed=roles.includes("any")?Object.keys(AUTH_TOKENS):roles;
-const configured=allowed.map(r=>process.env[AUTH_TOKENS[r]]).filter(t=>t);
+const configured=allowed.filter(role=>process.env[AUTH_TOKENS[role]]);
 if(roles.includes("any")?configured.length===0:configured.length<roles.length)return 503;
 const m=/^Bearer (.+)$/.exec(req.headers.authorization??"");
 if(!m)return 401;
-if(configured.some(t=>ctEq(m[1],t)))return 0;
+const role=configured.find(r=>ctEq(m[1],process.env[AUTH_TOKENS[r]]));
+if(role!==undefined){{req.aksirRole=role;return 0;}}
 const other=Object.keys(AUTH_TOKENS).filter(r=>!allowed.includes(r)).map(r=>process.env[AUTH_TOKENS[r]]).filter(t=>t);
 return other.some(t=>ctEq(m[1],t))?403:401;
 }};
